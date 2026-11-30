@@ -59,3 +59,33 @@ To learn more about this template and Dagster in general:
 - [Dagster Documentation](https://docs.dagster.io/)
 - [Dagster University](https://courses.dagster.io/)
 - [Dagster Slack Community](https://dagster.io/slack)
+
+
+## Cleaning
+- Only valid eans : H1556792 (bière) found with null attributes in product_reference as well as is_top in product_top.
+- For a same ean on different .parquet files, product_name could differ. Thus making it hard to validate that a same ean was always for the same product. 
+
+## Note idée Robin
+### Daily sailes forecasting :
+- utiliser le fait de rajouter is_top parameter dans les features pour voir si ca améliore les résultats. (jointure (EAN, date) entre product_top et pickup_point_order).
+- Ne pas interpeter 0 ventes = 0 demande à cause d'un manque de stock -> parametre is_out_of_stock dans les features ?
+- Y a des features qui sont impossible pour nous d'analyser (genre si le produit est en promo (enft peut etre que si pour ça), si le produit est en haut de la liste, comparer le prix actuel avec le prix moyen des produits similaire, etc...). 
+- Does HHM knows if product are in hot deal for tmrw or the actual day ? L'assumption va faire si hot deal est un feature pour le jour actuel ou bien si ça peut aider pour le lendemain.   
+- Choice of model : local or global.  
+Local model : one model per product -> can be a problem for new products since it requires lot of data of that specific product. Solution : could go to lower granularity such as product category. but it would bring a heavy assumption that clients strictly buy off product_category rather than the brand.  
+Global model : one model for all products with LightGBM so we could work with products individually. For ex if there is a new product at a pickup point, we could use the info's of how this product sold in the past in other pickup points.That allows to not make the assumption that clients will buy anything as long as it's in a product category (for ex a client does not care if it's knorr, as long as it's in the same category he would buy it. + other problem : why would he choose knorr over another brand ? how to predict his choice ?).  
+Cons of LightGBM : struggle with trends extrapolation. But we could use a hybrid model with LightGBM and Prophet to capture trends. prophet predicts trend and seasonality, give the prediction to LightGBM as a feature.
+- Faire une comparaison entre lightGBM et juste moyenne des 4 derniers jours ou moyenne mobile sur 7 jours (prendre la moyenne des 4 derniers mercredi pour predict le mercredi prochain par exemple). Comme ça on sait si le modele est vrm utile ou pas.
+- Assumption : Si il n'y a eu aucune vente d'un produit dans aucun pickup point, c'est que la ville était fermée. (donc on ne dit pas qu'on a vendu 0 produit alors que en fait c'était fermé, comme ça le model ne va pas apprendre que 0 vente = 0 demande). Par contre, si y a eu au moins 1 vente dans un pick up, on les suppose tous ouverts. (c'est qd mm une heavy assumption mais on est obligé de faire ça vu qu'on a pas d'info sur les jours de fermeture).
+- (Probleme : impossible de savoir le stock qu'a un pickup point au début du jour. Enft si je crois on peut savoir avec la table snapshot) Assumption : on suppose que le stock est commun entre les pickup points. Donc si il y a eu une vente de ce produit dans un pickup point, c'est que le stock était != 0
+- Faut faire gaffe que si le remaining stock == 0 alors qu'au début on avait du stock, ça limite nos vente qu'on peut interpreter comme une demande nulle. Or si on avait + de stock peut etre on aurait vendu plus.
+
+
+
+### Explication du code
+- src/assets/panel.py : contient les fonctions pour créer le panel de données sous la forme : pickup_point x date x level (category ou concept) x units. ça a été créé à partir des tables fact_sales, fact_availability, dim_product et dim_pickup_point. Les units = 0 doivent toujours être interprêtés comme une vente nule alors qu'il y avait des produits en stock car j'ai fait en sorte de retirer les lignes pour les jours où il n'y a pas de stock ou que le pickup point était fermé.  
+Étape 1 : Créer le panel pickup_point x date x units_sold x is_open. is_open = False quand aucun des pickup points n'ont fait de vente. (Implication : si tout les pickup points sont fermés sauf 1, on considère quand même que tout les pickup points sont ouverts. C'est un heavy assumption mais on est obligé pour pas que le modele voit units_sold = 0 --> demande = 0).  
+Étape 2 : Créer le panel pickup_point x date x level x units_sold. level = category ou concept.
+
+
+
