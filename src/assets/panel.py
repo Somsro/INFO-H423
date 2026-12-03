@@ -1,9 +1,11 @@
 import polars as pl
 from ..config import CLEAN_DATA
 
+PRODUCT_CONCEPT = "product_concept"
+MAIN_CATEGORY = "main_category"
 
 def _on_sale(fact_availability, dim_product, level_col):
-    """(date, niveau) when at least one EAN of this level (level = main_category or product_concept) is on sale."""
+    """(date, level) when at least one EAN of this level (level = main_category or product_concept) is on sale."""
     return (fact_availability.filter(pl.col("on_sale")) # Only keep the lines where on_sale = True
             .join(dim_product.select("ean_code", level_col), on="ean_code")
             .select("date", level_col).unique())
@@ -13,7 +15,7 @@ def _on_sale(fact_availability, dim_product, level_col):
 def build_pp_day_panel(fact_sales: pl.DataFrame, dim_pp: pl.DataFrame) -> pl.DataFrame:
     """One line per PP and per day it was active.
     Columns : pickup_point, date, units, revenue, n_lines, is_open.
-    is_open = False when the whole city (= all pickup points) did not sell anything or when the PP was active but did not sell anything"""
+    is_open = False when the whole city (= all pickup points) did not sell anything."""
 
     # Create a complete calendar of days, with a column indicating whether pickup points were open or not (we need this to avoid training on days when pickup points are closed)
     start, end = fact_sales["date"].min(), fact_sales["date"].max()
