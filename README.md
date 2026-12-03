@@ -81,6 +81,7 @@ Cons of LightGBM : struggle with trends extrapolation. But we could use a hybrid
 - Faut faire gaffe que si le remaining stock == 0 alors qu'au début on avait du stock, ça limite nos vente qu'on peut interpreter comme une demande nulle. Or si on avait + de stock peut etre on aurait vendu plus.
 - Granularité city x product_concept far better than pickup point x product_concept. So instead we train a model on the 1st granularity and then we calculate the share of each pickup point.
 - If at least of product of a product_concept is "on top", then we consider the whole product_concept as "on top". (it is too big of an assumption to have the same logic for main_category because it is too broad).
+- A product_concept is considered "is_top" True if at least 1 product of this product_concept has is_top True.
 
 
 ### Explication du code

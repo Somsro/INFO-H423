@@ -2,11 +2,17 @@ import datetime as dt
 import os
 from pathlib import Path
 import polars as pl
-import holidays
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CLEAN_DATA = PROJECT_ROOT / "data" / "processed"
 RAW_DATA = PROJECT_ROOT / "data" / "raw"
+
+
+fs = pl.read_parquet(CLEAN_DATA / "fact_sales.parquet")
+pp =pl.read_parquet(CLEAN_DATA / "dim_pickup_point.parquet")
+fa = pl.read_parquet(CLEAN_DATA / "fact_availability.parquet")
+prod = pl.read_parquet(CLEAN_DATA / "dim_product.parquet")
+cal = pl.read_parquet(CLEAN_DATA / "dim_calendar.parquet")
 
 
 # Schoolar holidays (Belgium)

@@ -102,23 +102,25 @@ def allocation_shares(fact_sales, dim_product, level_col: str, window_days: int 
 def build_pp_category_panel(fs, fa, prod, pp_day): return build_pp_level_panel(fs, fa, prod, pp_day, "main_category")
 def build_pp_concept_panel(fs, fa, prod, pp_day):  return build_pp_level_panel(fs, fa, prod, pp_day, "product_concept")
 
-fs, pp = pl.read_parquet(CLEAN_DATA / "fact_sales.parquet"), pl.read_parquet(CLEAN_DATA / "dim_pickup_point.parquet")
-fa, prod = pl.read_parquet(CLEAN_DATA / "fact_availability.parquet"), pl.read_parquet(CLEAN_DATA / "dim_product.parquet")
 
-panel = build_pp_day_panel(fs, pp)
-cat = build_pp_category_panel(fs, fa, prod, panel)
-con = build_pp_concept_panel(fs, fa, prod, panel)
-city_con = build_city_level_panel(fs, fa, prod, "product_concept")
-shares = allocation_shares(fs, prod, "product_concept")
-print("PP x jour:", panel.shape, "| PP x catégorie:", cat.shape, "| PP x concept:", con.shape, "| ville x concept:", city_con.shape)
-print("\nPP x concept (extrait) :"); print(con.filter(pl.col("product_concept") == "mozzarella").head(5))
-print("\nParts PP pour 'mozzarella' :"); print(shares.filter(pl.col("product_concept") == "mozzarella"))
+if __name__ == "__main__":
+    fs, pp = pl.read_parquet(CLEAN_DATA / "fact_sales.parquet"), pl.read_parquet(CLEAN_DATA / "dim_pickup_point.parquet")
+    fa, prod = pl.read_parquet(CLEAN_DATA / "fact_availability.parquet"), pl.read_parquet(CLEAN_DATA / "dim_product.parquet")
 
-# Controls (useful in dagster or not ?)
-for p in (panel, cat, con):
-    assert p.drop("units", "revenue", "n_lines", strict=False).is_duplicated().sum() == 0
-assert panel["units"].sum() == fs["units"].sum()
-assert con["units"].sum() == fs["units"].sum() == cat["units"].sum(), "unités perdues (EAN vendu un jour où il est hors vente ?)"
-assert city_con["units"].sum() == fs["units"].sum()
-assert abs(shares.group_by("product_concept").agg(pl.col("pp_share").sum())["pp_share"] - 1).max() < 1e-9
-print("\nOK : pas de doublons, unités conservées, parts de PP = 100 % par concept")
+    panel = build_pp_day_panel(fs, pp)
+    cat = build_pp_category_panel(fs, fa, prod, panel)
+    con = build_pp_concept_panel(fs, fa, prod, panel)
+    city_con = build_city_level_panel(fs, fa, prod, "product_concept")
+    shares = allocation_shares(fs, prod, "product_concept")
+    print("PP x jour:", panel.shape, "| PP x catégorie:", cat.shape, "| PP x concept:", con.shape, "| ville x concept:", city_con.shape)
+    print("\nPP x concept (extrait) :"); print(con.filter(pl.col("product_concept") == "mozzarella").head(5))
+    print("\nParts PP pour 'mozzarella' :"); print(shares.filter(pl.col("product_concept") == "mozzarella"))
+
+    # Controls (useful in dagster or not ?)
+    for p in (panel, cat, con):
+        assert p.drop("units", "revenue", "n_lines", strict=False).is_duplicated().sum() == 0
+    assert panel["units"].sum() == fs["units"].sum()
+    assert con["units"].sum() == fs["units"].sum() == cat["units"].sum(), "unités perdues (EAN vendu un jour où il est hors vente ?)"
+    assert city_con["units"].sum() == fs["units"].sum()
+    assert abs(shares.group_by("product_concept").agg(pl.col("pp_share").sum())["pp_share"] - 1).max() < 1e-9
+    print("\nOK : pas de doublons, unités conservées, parts de PP = 100 % par concept")
