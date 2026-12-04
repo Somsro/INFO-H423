@@ -82,12 +82,15 @@ Cons of LightGBM : struggle with trends extrapolation. But we could use a hybrid
 - Granularité city x product_concept far better than pickup point x product_concept. So instead we train a model on the 1st granularity and then we calculate the share of each pickup point.
 - If at least of product of a product_concept is "on top", then we consider the whole product_concept as "on top". (it is too big of an assumption to have the same logic for main_category because it is too broad).
 - A product_concept is considered "is_top" True if at least 1 product of this product_concept has is_top True.
+- The test set is the newest of the data. So if there is a product_concept that was never sold before, the model will struggle to predict it.
 
 
 ### Explication du code
 - src/assets/panel.py : contient les fonctions pour créer le panel de données sous la forme : pickup_point x date x level (category ou concept) x units. ça a été créé à partir des tables fact_sales, fact_availability, dim_product et dim_pickup_point. Les units = 0 doivent toujours être interprêtés comme une vente nule alors qu'il y avait des produits en stock car j'ai fait en sorte de retirer les lignes pour les jours où il n'y a pas de stock ou que le pickup point était fermé.  
 Étape 1 : Créer le panel (pickup_points, date, units_sold, is_open). is_open = False quand aucun des pickup points n'ont fait de vente. (Implication : si tout les pickup points sont fermés sauf 1, on considère quand même que tout les pickup points sont ouverts. C'est un heavy assumption mais on est obligé pour pas que le modele voit units_sold = 0 --> demande = 0).  
 Étape 2 : Créer le panel (pickup_point, date, level, units_sold). level = category ou concept.
+Étape 3 : Créer les features. D'abords celle dispo sur le panel (genre unit_lag_14). Puis on rajoute les features dispo dans dim_calendar (is_holiday, weekday etc...) et dans dim_product is_top.
+Étpae 4 : Split les data, 80% train, 20% test. Le test set sont les 20% dates les plus récentes pour l'instant.
 
 
 

@@ -77,7 +77,7 @@ def add_calendar_features(
 def add_is_top_feature(
     features: pl.DataFrame,
     top_df: pl.DataFrame,
-    entity_cols: tuple[str, ...] = ("product_concept"),
+    entity_cols: tuple[str, ...] = ("product_concept",),
     date_col: str = "date",
 ) -> pl.DataFrame:
     """
