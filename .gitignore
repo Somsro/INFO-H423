@@ -6,10 +6,6 @@ data/
 
 .vscode/
 
-pyproject.toml
-
-uv.lock
-
 .tmp_dagster_home_nieig11i
 
 .tmp_dagster_home_fcwrmaxj
@@ -17,3 +13,4 @@ uv.lock
 .tmp_dagster_home_fv677mnk
 
 src/__pycache__*.pdf
+output/
