@@ -14,7 +14,7 @@ RAW = PROJECT_ROOT / "data" / "raw"
 ORDERS_FILE = RAW / "customer_orders_2024-01_2026-08.parquet"
 PRODUCTS_FILE = RAW / "product_reference.parquet"
 
-BASKET_ID = "order_id"      # TODO: column identifying one basket
+BASKET_ID = "order_id"      # column identifying one basket
 PRODUCT_ID = "ean_code"
 LEVEL = "product_concept"   # taxonomy level used for the baskets
 MIN_SUPPORT = 0.01
