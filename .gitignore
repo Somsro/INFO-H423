@@ -18,4 +18,6 @@ uv.lock
 
 src/__pycache__
 
+output/
+
 src/assets/__pycache__
