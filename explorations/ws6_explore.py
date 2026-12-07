@@ -1,6 +1,7 @@
 # %%
 from pathlib import Path
 import polars as pl
+import unicodedata
 
 # Go up from the current folder until we find pyproject.toml = project root
 ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "pyproject.toml").exists())
@@ -58,3 +59,37 @@ products.select(pl.all().n_unique())
 import pandas as pd
 rules = pd.read_parquet("data/output/ws6_rules.parquet")
 rules.sort_values("lift", ascending=False).head(30)
+
+# %% since the pipeline doesn't normalize case or accents
+orders = pl.read_parquet("output/customer_orders_final.parquet")
+
+def fold(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s)
+    return "".join(c for c in s if not unicodedata.combining(c)).lower().strip()
+
+concepts = orders.select(pl.col("product_concept").drop_nulls().unique())
+concepts = concepts.with_columns(
+    pl.col("product_concept").map_elements(fold, return_dtype=pl.Utf8).alias("folded")
+)
+variants = concepts.filter(pl.col("folded").is_duplicated()).sort("folded")
+print(f"{variants['folded'].n_unique()} concepts have spelling variants")
+variants
+
+# %%
+from pathlib import Path
+import pandas as pd
+
+OUT = Path.home() / "INFO-H423" / "data" / "output"
+v = pd.read_parquet(OUT / "ws6_validation.parquet")
+
+# Rules that failed on the test period: why?
+v[~v["holds_on_test"]].sort_values("n_baskets", ascending=False).head(15)
+
+# %% Strongest stable rules
+v[v["holds_on_test"]].sort_values("test_lift", ascending=False).head(15)
+
+# %%
+r = pd.read_parquet(OUT / "ws6_rules.parquet")
+cols = ["antecedents", "consequents", "confidence", "lift", "leverage", "n_baskets"]
+r.sort_values("leverage", ascending=False)[cols].head(20) # leverage gives you less surprising results than lift.
+# %%
