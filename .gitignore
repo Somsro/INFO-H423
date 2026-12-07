@@ -1,4 +1,11 @@
-data/
+
+# ignore everything except the calendar
+data/*
+!data/processed/
+data/processed/*
+!data/processed/forecast/
+data/processed/forecast/*
+!data/processed/forecast/calendar.parquet
 
 .venv/
 

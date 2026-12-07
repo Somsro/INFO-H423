@@ -1,18 +1,38 @@
 import datetime as dt
 import os
 from pathlib import Path
+
 import polars as pl
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-CLEAN_DATA = PROJECT_ROOT / "data" / "processed"
+
 RAW_DATA = PROJECT_ROOT / "data" / "raw"
+CLEAN_DATA = PROJECT_ROOT / "data" / "processed"
 
 
-fs = pl.read_parquet(CLEAN_DATA / "fact_sales.parquet")
-pp =pl.read_parquet(CLEAN_DATA / "dim_pickup_point.parquet")
-fa = pl.read_parquet(CLEAN_DATA / "fact_availability.parquet")
-prod = pl.read_parquet(CLEAN_DATA / "dim_product.parquet")
-cal = pl.read_parquet(CLEAN_DATA / "dim_calendar.parquet")
+PATHS = {
+    "references": RAW_DATA / "product_reference.parquet",
+    "orders": RAW_DATA / "customer_orders_2024-01_2026-08.parquet",
+    "snapshots": RAW_DATA / "product_snapshots_bruxelles_2024-01_2026-08.parquet",
+    "top": RAW_DATA / "product_top_bruxelles_2024-01_2026-08.parquet",
+}
+
+FILES = {
+    "references": CLEAN_DATA / "product_references_final.parquet",
+    "orders": CLEAN_DATA / "customer_orders_final.parquet",
+    "snapshots": CLEAN_DATA / "product_snapshots_final.parquet",
+    "top": CLEAN_DATA / "product_top_final.parquet",
+    "pickup_daily": CLEAN_DATA / "pickup_point_daily_final.parquet",
+}
+
+
+# Askip c'est pas bon de faire 1 read_paquet dans config donc je met en comm
+
+# fs = pl.read_parquet(CLEAN_DATA / "fact_sales.parquet")
+# pp = pl.read_parquet(CLEAN_DATA / "dim_pickup_point.parquet")
+# fa = pl.read_parquet(CLEAN_DATA / "fact_availability.parquet")
+# prod = pl.read_parquet(CLEAN_DATA / "dim_product.parquet")
+# cal = pl.read_parquet(CLEAN_DATA / "dim_calendar.parquet")
 
 
 # Schoolar holidays (Belgium)
