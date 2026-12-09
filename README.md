@@ -60,7 +60,423 @@ To learn more about this template and Dagster in general:
 - [Dagster University](https://courses.dagster.io/)
 - [Dagster Slack Community](https://dagster.io/slack) 
 
-## Note idée Robin
+# Data Cleaning & Validation Pipeline (`cleaning_pipeline.py`)
+
+This document describes the five cleaned Parquet datasets produced by `cleaning_pipeline.py`, explains the purpose and business meaning of every column in each file, and summarizes the empirical findings deduced from the pipeline's validation and statistical-impact checks.
+
+---
+
+## 1. Output Files Overview
+
+| Dataset | Output File | Rows | Columns | Primary / Natural Key | Date Coverage |
+| :--- | :--- | ---: | ---: | :--- | :--- |
+| **Product References** | `product_references_final.parquet` | 63,947 | 15 | `ean_code_clean` | Static catalog |
+| **Customer Orders** | `customer_orders_final.parquet` | 967,415 | 43 | Line-item (`order_id` + item/SKU) | `2024-12-02` $\rightarrow$ `2026-08-31` |
+| **Product Snapshots** | `product_snapshots_final.parquet` | 2,977,828 | 35 | `(snapshot_date, shop_branch, sku)` | `2024-01-01` $\rightarrow$ `2026-08-31` |
+| **Product Top** | `product_top_final.parquet` | 1,899,325 | 5 | `(snapshot_date, ean_code_clean)` | `2024-01-01` $\rightarrow$ `2026-08-31` |
+| **Pickup Point Daily** | `pickup_point_daily_final.parquet` | 351,912 | 13 | `(order_date, pick_up_date, pickup_point, shop_branch)` | `2024-12-02` $\rightarrow$ `2026-08-31` |
+
+---
+
+## 2. File Schemas & Column Dictionary
+
+### 2.1 `product_references_final.parquet` (63,947 rows $\times$ 15 columns)
+Canonical product catalog deduplicated on cleaned barcodes (`ean_code_clean`) with standardized units and concept-level mode imputations.
+
+| Column | Type | Description & Why It Is There |
+| :--- | :--- | :--- |
+| `ean_code_clean` | `String` | Standardized digit-only barcode after collapsing leading-zero duplicates (49 collapsed). Primary key for catalog joins. |
+| `ean_type` | `String` | Barcode classification (`standard_gtin`, `variable_weight_or_plu`, `internal_vrac`) used to identify fixed vs. scale/bulk items. |
+| `product_concept` | `String` | High-level product concept (3,382 unique values). Used for concept-level imputation and dense category rollups. |
+| `main_category` | `String` | Standardized product department/category, imputed by `product_concept` mode where missing. |
+| `bio` | `Boolean` | Organic certification flag (`True`/`False`), imputed by `product_concept` mode where missing. |
+| `unit` | `String` | Standardized measurement unit (`g`, `kg`, `l`, `pc`) mapped from raw variants (`gr`, `grammes`, `litre`, `pièce`, etc.). |
+| `unit_quantity` | `Float64` | Numeric package size/weight in `unit`, imputed via concept mode to enable unit-price and pack-size features. |
+| `main_category_was_null` | `Boolean` | Audit flag preserving whether `main_category` was originally null before imputation. |
+| `bio_was_null` | `Boolean` | Audit flag preserving whether `bio` was originally null before imputation. |
+| `unit_was_null` | `Boolean` | Audit flag preserving whether `unit` was originally null before imputation. |
+| `unit_quantity_was_null` | `Boolean` | Audit flag preserving whether `unit_quantity` was originally null before imputation. |
+| `main_category_imputed` | `Boolean` | `True` when `main_category` was null and successfully filled via `product_concept` mode. |
+| `bio_imputed` | `Boolean` | `True` when `bio` was null and successfully filled via `product_concept` mode. |
+| `unit_imputed` | `Boolean` | `True` when `unit` was null and successfully filled via `product_concept` mode. |
+| `unit_quantity_imputed` | `Boolean` | `True` when `unit_quantity` was null and successfully filled via `product_concept` mode. |
+
+---
+
+### 2.2 `customer_orders_final.parquet` (967,415 rows $\times$ 43 columns)
+Transaction-level customer order lines enriched with catalog attributes, top-product spotlight indicators, disambiguated item keys, and row-level Data Quality (`dq_*`) flags.
+
+| Column | Type | Description & Why It Is There |
+| :--- | :--- | :--- |
+| `user_id` | `String` | Unique anonymized customer identifier (1,000 customers) for Workstream 5 retention, RFM, and churn modeling. |
+| `order_id` | `String` | Unique basket/order identifier (141,153 orders) used to reconstruct multi-item baskets in Workstream 6. |
+| `order_datetime` | `Datetime` | Exact timestamp when the order was placed (timezone-normalized UTC naive). |
+| `order_date` | `Date` | Calendar date extracted from `order_datetime` for daily demand aggregation and joins to `product_top`. |
+| `pick_up_date` | `Date` | Scheduled customer pickup date; used to measure lead time and validate against `order_date`. |
+| `timeslot` | `String` | Normalized pickup time window string for operational/fulfillment analysis. |
+| `pickup_point` | `String` | Anonymized pickup location ID (24 points) where the customer collects the order. |
+| `shop_branch` | `String` | Anonymized fulfilling store/branch ID (226 branches) linking orders to store inventory snapshots. |
+| `sku` | `String` | Batch/lot-level stock keeping unit (373,117 unique order SKUs) linking specific lots to `product_snapshots`. |
+| `ean_code` | `String` | Original raw barcode from the order feed, retained for lineage/auditability. |
+| `ean_digits` | `String` | Digits-only stripped version of `ean_code` used during barcode repair and matching. |
+| `ean_code_clean` | `String` | Canonical barcode aligned with `product_references_final` (zero-padded or repaired where verified). |
+| `ean_fix_rule` | `String` | Audit tag recording how `ean_code_clean` was resolved (`exact`, `drop_last`, `drop_first`, `prepend_zero`, or `unmatched`). |
+| `ean_type` | `String` | Barcode format type (`standard_gtin`, `variable_weight_or_plu`, `internal_vrac`). |
+| `mining_item_id` | `String` | **Primary item-level key** (39,118 unique items). Equals `ean_code_clean` for unambiguous standard GTINs, or `ean_code_clean::<folded_name>` for PLU/vrac/conflicting-name codes so distinct items never collide. |
+| `product_name` | `String` | Raw product description on the order line. |
+| `product_concept` | `String` | Standardized product concept (3,382 concepts) coalesced from raw data and `product_references_final`. |
+| `main_category` | `String` | Product category enriched from `product_references_final` for category-level demand and affinity features. |
+| `bio` | `Boolean` | Organic flag enriched from `product_references_final` to capture customer dietary/sustainability preferences. |
+| `unit` | `String` | Standardized measurement unit (`g`, `kg`, `l`, `pc`) enriched from `product_references_final`. |
+| `unit_quantity` | `Float64` | Numeric pack quantity/weight enriched from `product_references_final`. |
+| `main_category_imputed` | `Boolean` | Indicates whether the joined `main_category` came from concept-mode imputation. |
+| `bio_imputed` | `Boolean` | Indicates whether the joined `bio` flag came from concept-mode imputation. |
+| `unit_imputed` | `Boolean` | Indicates whether the joined `unit` came from concept-mode imputation. |
+| `unit_quantity_imputed` | `Boolean` | Indicates whether the joined `unit_quantity` came from concept-mode imputation. |
+| `quantity` | `Float64` | Number of units ordered on this line. |
+| `old_price` | `Float64` | Reference/original retail price before discount. |
+| `new_price` | `Float64` | Actual discounted price paid by the customer. |
+| `date_type` | `String` | Shelf-life regime: `DLC` (*Date Limite de Consommation* — strict safety use-by date) or `DDM` (*Date de Durabilité Minimale* — best-before date sellable up to 90 days post-expiry). |
+| `expiry_date` | `Date` | Product expiration date on the lot; combined with `order_date` to compute remaining shelf life (`days_to_expiry`). |
+| `is_regular_client` | `Boolean` | Flag indicating whether the customer is marked as a regular/recurring client at order time. |
+| `is_top_on_order_day` | `Boolean` | `True` if `ean_code_clean` was featured as a top/spotlight deal (`is_top == True`) on `order_date` (114,043 lines). |
+| `has_conflicting_names` | `Boolean` | `True` if `ean_code_clean` appears with multiple distinct folded product names lacking a shared 4+ letter word token (1.76% of order rows). |
+| `is_reused_code_ambiguous` | `Boolean` | `True` if the barcode is variable-weight/PLU, spans multiple `product_concept`s, or has conflicting names (14.07% of order rows). |
+| `dq_missing_pickup_point` | `Boolean` | DQ flag: `pickup_point` is null (0 rows). |
+| `dq_bad_quantity` | `Boolean` | DQ flag: `quantity` is null or $\le 0$ (0 rows). |
+| `dq_bad_price` | `Boolean` | DQ flag: `new_price` or `old_price` is null or $< 0$ (0 rows). |
+| `dq_zero_or_missing_old_price` | `Boolean` | DQ flag: `old_price <= 0` (131 rows); guards against division-by-zero when calculating discount rates. |
+| `dq_price_increased` | `Boolean` | DQ flag: `new_price > old_price` where `old_price > 0` (rare edge cases where discounted price exceeds reference price). |
+| `dq_pickup_before_order` | `Boolean` | DQ flag: `pick_up_date < order_date` (chronological anomaly check). |
+| `dq_expired_at_order` | `Boolean` | DQ flag: `expiry_date < order_date` (68,927 rows — predominantly valid DDM items within the 90-day post-expiry window). |
+| `dq_unmatched_ean` | `Boolean` | DQ flag: `ean_code_clean` did not match any record in `product_references_final` (3 rows). |
+| `has_hard_dq_issue` | `Boolean` | Rollup flag combining severe structural defects (`dq_bad_quantity`, `dq_bad_price`, `dq_pickup_before_order`, `dq_unmatched_ean`, `dq_missing_pickup_point` — 3 rows total). |
+
+---
+
+### 2.3 `product_snapshots_final.parquet` (2,977,828 rows $\times$ 35 columns)
+Daily store-branch inventory and sell-through snapshots (Brussels perimeter) enriched with catalog attributes, top-product status, disambiguated `mining_item_id`, and stock-reconciliation flags.
+
+| Column | Type | Description & Why It Is There |
+| :--- | :--- | :--- |
+| `snapshot_date` | `Date` | Date of the daily inventory snapshot (`2024-01-01` $\rightarrow$ `2026-08-31`). |
+| `scan_date` | `Date` | Date the batch/lot was scanned into the anti-waste inventory system. |
+| `expiry_date` | `Date` | Lot expiration date; used to track shelf-life pressure (`expiry_date - snapshot_date`). |
+| `shop_branch` | `String` | Store branch identifier (226 branches). |
+| `sku` | `String` | Lot-level SKU; `(snapshot_date, shop_branch, sku)` uniquely identifies every row (0 duplicates). |
+| `ean_code` | `String` | Raw barcode recorded in the snapshot feed. |
+| `ean_digits` | `String` | Digits-only stripped version of `ean_code`. |
+| `ean_code_clean` | `String` | Canonical barcode aligned with `product_references_final`. |
+| `ean_fix_rule` | `String` | Indicates whether `ean_code_clean` matched `product_references_final` (`exact`) or remained `unmatched`. |
+| `ean_type` | `String` | Barcode format type (`standard_gtin`, `variable_weight_or_plu`, `internal_vrac`). |
+| `mining_item_id` | `String` | Disambiguated item identifier matching `customer_orders_final` for item-level demand/supply alignment. |
+| `product_name` | `String` | Raw product description in the snapshot feed. |
+| `category` | `String` | Original category string from the snapshot source table. |
+| `product_concept` | `String` | Standardized product concept joined from `product_references_final`. |
+| `main_category` | `String` | Standardized category coalesced from `product_references_final` and raw snapshot `category`. |
+| `bio` | `Boolean` | Organic flag joined from `product_references_final`. |
+| `unit` | `String` | Standardized measurement unit joined from `product_references_final`. |
+| `unit_quantity` | `Float64` | Numeric pack quantity/weight joined from `product_references_final`. |
+| `main_category_imputed` | `Boolean` | Indicates whether `main_category` was concept-imputed in the reference catalog. |
+| `bio_imputed` | `Boolean` | Indicates whether `bio` was concept-imputed in the reference catalog. |
+| `unit_imputed` | `Boolean` | Indicates whether `unit` was concept-imputed in the reference catalog. |
+| `unit_quantity_imputed` | `Boolean` | Indicates whether `unit_quantity` was concept-imputed in the reference catalog. |
+| `date_type` | `String` | Shelf-life regime (`DLC` vs. `DDM`). |
+| `origin_quantity` | `Float64` | Initial lot quantity when first introduced into the system. |
+| `quantity_put_on_sale_start_of_day` | `Float64` | Available stock on offer at the start of `snapshot_date` (censors observed demand when zero/low). |
+| `quantity_sold` | `Float64` | Units sold during `snapshot_date`. |
+| `quantity_end_sales` | `Float64` | Unsold units remaining at the end of `snapshot_date` (waste/carryover indicator). |
+| `unit_weight` | `Float64` | Weight per unit for variable-weight/weighed items. |
+| `old_price` | `Float64` | Original reference price on `snapshot_date`. |
+| `new_price` | `Float64` | Discounted selling price on `snapshot_date`. |
+| `is_top` | `Boolean` | `True` if `ean_code_clean` was spotlighted in `product_top_final` on `snapshot_date` (32,492 rows). |
+| `was_in_top_table` | `Boolean` | `True` if `(snapshot_date, ean_code_clean)` existed in `product_top_final` (prevents silent join misses). |
+| `has_conflicting_names` | `Boolean` | `True` if `ean_code_clean` has conflicting product names across orders (41,270 snapshot rows / 1.39%). |
+| `is_reused_code_ambiguous` | `Boolean` | `True` if the barcode is PLU/variable-weight, multi-concept, or name-conflicting (18.12% of snapshot rows). |
+| `dq_inv_mismatch` | `Boolean` | DQ flag: $|\text{start\_of\_day} - (\text{sold} + \text{end\_sales})| > 10^{-6}$ (3,547 rows / 0.12%). |
+
+---
+
+### 2.4 `product_top_final.parquet` (1,899,325 rows $\times$ 5 columns)
+Daily promotional/spotlight indicator table deduplicated on `(snapshot_date, ean_code_clean)`.
+
+| Column | Type | Description & Why It Is There |
+| :--- | :--- | :--- |
+| `snapshot_date` | `Date` | Calendar date of the promotional/top listing. |
+| `ean_code_clean` | `String` | Standardized barcode joined to `product_references_final` (329 duplicate pairs collapsed). |
+| `is_top` | `Boolean` | `True` if the barcode was marked as a featured/hot deal on `snapshot_date` (17,026 rows; nulls filled as `False`). |
+| `is_top_was_null` | `Boolean` | Audit flag (`True` on the 0.89% of raw rows where `is_top` was originally null before defaulting to `False`). |
+| `was_in_top_table` | `Boolean` | Constant `True` marker used during left joins to confirm the `(snapshot_date, ean_code_clean)` pair was tracked. |
+
+---
+
+### 2.5 `pickup_point_daily_final.parquet` (351,912 rows $\times$ 13 columns)
+Pre-aggregated daily demand and fulfillment table grouped by `(order_date, pick_up_date, pickup_point, shop_branch)` for Workstream 3 capacity/pickup forecasting and Workstream 5/operational routing.
+
+| Column | Type | Description & Why It Is There |
+| :--- | :--- | :--- |
+| `order_date` | `Date` | Date orders were placed. |
+| `pick_up_date` | `Date` | Scheduled date for customer collection. |
+| `pickup_point` | `String` | Pickup location identifier (24 unique pickup points). |
+| `shop_branch` | `String` | Fulfilling store branch identifier (226 unique branches). |
+| `order_lines` | `UInt32` | Total number of order line items for the group. |
+| `unique_orders` | `UInt32` | Distinct `order_id` count (basket volume) for the pickup point and branch pair. |
+| `unique_customers` | `UInt32` | Distinct `user_id` count active on that date/location pair. |
+| `regular_client_lines` | `UInt32` | Count of order lines placed by regular clients (`is_regular_client == True`). |
+| `total_quantity` | `Float64` | Total item units ordered. |
+| `total_revenue` | `Float64` | Sum of realized revenue ($\sum \text{quantity} \times \text{new\_price}$). |
+| `total_gross_value` | `Float64` | Sum of pre-discount retail value ($\sum \text{quantity} \times \text{old\_price}$). |
+| `top_product_lines` | `UInt32` | Count of order lines involving a spotlighted top product (`is_top_on_order_day == True`). |
+| `avg_discount_rate` | `Float64` | Value-weighted discount rate $(\text{total\_gross\_value} - \text{total\_revenue}) / \text{total\_gross\_value}$ (null when gross value $\le 0$). |
+
+---
+
+## 3. Deductions & Interpretation from the Validation Checks
+
+### 3.1 Key Integrity & Cross-Table Coverage (`CHECK 1` & `CHECK 2`)
+* **Zero primary-key duplication across all 5 outputs:** `references` (`ean_code_clean`), `top` (`snapshot_date, ean_code_clean`), `snapshots` (`snapshot_date, shop_branch, sku`), and `pickup_daily` (`order_date, pick_up_date, pickup_point, shop_branch`) all have **0 duplicate keys**, guaranteeing safe 1-to-1 and many-to-1 joins without row explosion.
+* **Near-complete cross-table alignment:**
+  * **99.96%** of order SKUs (`372,972 / 373,117`) appear in `product_snapshots_final.parquet`.
+  * **99.96%** of `(order_date, ean_code_clean)` pairs (`460,254 / 460,440`) match `(snapshot_date, ean_code_clean)` in `product_snapshots_final.parquet`.
+  * Only **3 order rows** out of 967,415 (`0.0003%`) have an unmatched EAN (`has_hard_dq_issue == True`).
+* **Date horizon asymmetry to respect in modeling:** `snapshots` and `top` span **January 1, 2024 to August 31, 2026** (32 months), whereas `orders` and `pickup_daily` span **December 2, 2024 to August 31, 2026** (21 months). Any joint order-snapshot model must filter snapshots to `>= 2024-12-02` so pre-December 2024 days are not misread as zero-order days.
+
+### 3.2 Workstream Readiness Findings (`CHECK 3`)
+* **Workstream 3 (Sales & Inventory Forecasting):**
+  * Inventory conservation ($\text{start} = \text{sold} + \text{end}$) holds on **99.88%** of snapshot rows; only **3,547 rows (0.12%)** have an inventory reconciliation discrepancy (`dq_inv_mismatch`).
+  * `is_top` spotlighting is highly concentrated and impactful: only **1.09%** of snapshot rows (`32,492 / 2,977,828`) carry `is_top == True`, yet those featured items account for **11.79%** of all customer order lines (`114,043 / 967,415`)—indicating strong promotional lift or merchandising concentration on top deals.
+* **Workstream 5 (Customer Behavior & Retention):**
+  * The order dataset tracks **1,000 unique customers** placing **141,153 orders** (~141 orders per customer on average) across **24 pickup points** and **226 shop branches**, with **0 missing `pickup_point` values**.
+* **Workstream 6 (Market-Basket Mining):**
+  * **90.0% of all baskets** (`127,017 / 141,153` orders) contain **2 or more line items**, providing rich co-occurrence density for association rules and item embeddings.
+  * Disambiguating reused/variable-weight barcodes expands **3,382 `product_concept`s** into **39,118 distinct `mining_item_id`s**, preventing unrelated items that share a PLU or reused EAN from being falsely bundled together.
+
+### 3.3 Shelf-Life & Expiry Regime (`DLC` vs. `DDM`)
+* **73.4% of order lines (`710,302`) are `DLC` (use-by)** with a median remaining shelf life of **1.0 day** (`med_days_to_exp = 1.0`) and virtually zero past-expiry sales (`45` rows total), confirming rapid same-day/next-day clearance of fresh perishables.
+* **26.6% of order lines (`257,113`) are `DDM` (best-before)** with a median remaining shelf life of **77.0 days**, and **68,882 lines (`7.10%` of all orders, `27.56%` of baskets)** are sold **0 to 90 days past their DDM date**. This is **material ($\ge 5\%$)** and valid under Belgian/HHM anti-waste rules—models must keep these rows and distinguish `date_type` + `days_to_expiry` rather than treating `expiry_date < order_date` as an error.
+
+### 3.4 Statistical Impact of Data Uncertainties (`CHECK 4`)
+* **Negligible issues ($<0.5\%$ — safe to keep as-is or drop trivially):**
+  * Hard DQ issues (`0.00%`), `old_price <= 0` (`0.01%` rows / `131` lines), `new_price > old_price` (`0.00%`), `DLC` past expiry (`0.00%`), `DDM > 90d` past expiry (`0.02%`), missing `main_category` on orders (`0.04%`), snapshot inventory mismatch (`0.12%`), negative `quantity_sold` (`0.01%`), and `bio_imputed` (`0.16%` of order volume).
+* **Minor issues ($0.5\%$–$5\%$ — keep with explicit flags):**
+  * `has_conflicting_names` affects **1.76%** of order rows (`16,996` lines across `10.98%` of baskets) and **1.39%** of snapshot rows (`41,270` rows). Already resolved at the item level by `mining_item_id`.
+  * Missing `unit_quantity` on orders (`0.50%`), zero start-of-day stock in snapshots (`1.24%` of rows, `0.00%` of sold quantity — important to filter or mask when estimating true unconstrained demand), and `main_category_imputed` (`1.09%` of order rows).
+* **Material factors ($\ge 5\%$ — must be handled explicitly in feature engineering):**
+  * **`is_reused_code_ambiguous` (`14.07%` of order rows, `20.85%` of order revenue, `50.39%` of baskets, and `18.12%` of snapshot rows):** Driven primarily by `variable_weight_or_plu` (`122,531` order lines) and `internal_vrac` (`53,184` order lines) barcodes. Downstream models **must group by `mining_item_id` or `product_concept` instead of raw `ean_code_clean`**, and pass `is_reused_code_ambiguous` as a feature rather than filtering out those rows.
+  * **`DDM` sold 0–90 days past expiry (`7.10%` of order rows, `6.19%` of revenue, `27.56%` of baskets):** Retain in all workstreams and model using `date_type` and `days_to_expiry`.
+  * **Catalog unit/pack-size imputation (`unit_imputed` on `6.19%` of order rows; `unit_quantity_imputed` on `12.21%` of order rows / `11.50%` of order quantity):** Keep the `unit_imputed` and `unit_quantity_imputed` flags as model covariates whenever using price-per-kg/liter or pack-size features.
+
+
+## 4. Output from cleaning pipeline
+
+```
+================ STEP 1: STANDARDIZE & PROFILE ================
+
+--- Profile: REFERENCES (RAW STANDARDIZED) ---
+Rows: 63,997 | Columns: 6 | Exact duplicates: 0
+  - ean_code                             String                 nulls:          0 ( 0.00%)
+  - product_concept                      String                 nulls:          0 ( 0.00%)
+  - main_category                        String                 nulls:      2,736 ( 4.28%)
+  - bio                                  Boolean                nulls:      2,523 ( 3.94%)
+  - unit                                 String                 nulls:     16,249 (25.39%)
+  - unit_quantity                        Float64                nulls:     15,839 (24.75%)
+
+--- Profile: ORDERS (RAW STANDARDIZED) ---
+Rows: 967,415 | Columns: 16 | Exact duplicates: 0
+  - user_id                              String                 nulls:          0 ( 0.00%)
+  - order_id                             String                 nulls:          0 ( 0.00%)
+  - order_datetime                       Datetime(time_unit='us', time_zone=None) nulls:          0 ( 0.00%)
+  - pick_up_date                         Date                   nulls:          0 ( 0.00%)
+  - timeslot                             String                 nulls:          0 ( 0.00%)
+  - pickup_point                         String                 nulls:          0 ( 0.00%)
+  - sku                                  String                 nulls:          0 ( 0.00%)
+  - ean_code                             String                 nulls:          0 ( 0.00%)
+  - product_name                         String                 nulls:          0 ( 0.00%)
+  - quantity                             Float64                nulls:          0 ( 0.00%)
+  - old_price                            Float64                nulls:          0 ( 0.00%)
+  - new_price                            Float64                nulls:          0 ( 0.00%)
+  - date_type                            String                 nulls:          0 ( 0.00%)
+  - expiry_date                          Date                   nulls:          0 ( 0.00%)
+  - shop_branch                          String                 nulls:          0 ( 0.00%)
+  - is_regular_client                    Boolean                nulls:          0 ( 0.00%)
+
+--- Profile: SNAPSHOTS (RAW STANDARDIZED) ---
+Rows: 2,977,828 | Columns: 16 | Exact duplicates: 0
+  - sku                                  String                 nulls:          0 ( 0.00%)
+  - quantity_sold                        Float64                nulls:          0 ( 0.00%)
+  - unit_weight                          Float64                nulls:          0 ( 0.00%)
+  - new_price                            Float64                nulls:          0 ( 0.00%)
+  - old_price                            Float64                nulls:          0 ( 0.00%)
+  - quantity_end_sales                   Float64                nulls:          0 ( 0.00%)
+  - origin_quantity                      Float64                nulls:          0 ( 0.00%)
+  - quantity_put_on_sale_start_of_day    Float64                nulls:          0 ( 0.00%)
+  - shop_branch                          String                 nulls:          0 ( 0.00%)
+  - expiry_date                          Date                   nulls:          0 ( 0.00%)
+  - scan_date                            Date                   nulls:          0 ( 0.00%)
+  - ean_code                             String                 nulls:          0 ( 0.00%)
+  - snapshot_date                        Date                   nulls:          0 ( 0.00%)
+  - product_name                         String                 nulls:          0 ( 0.00%)
+  - date_type                            String                 nulls:          0 ( 0.00%)
+  - category                             String                 nulls:          0 ( 0.00%)
+
+--- Profile: PRODUCT_TOP (RAW STANDARDIZED) ---
+Rows: 1,899,654 | Columns: 3 | Exact duplicates: 0
+  - snapshot_date                        Date                   nulls:          0 ( 0.00%)
+  - ean_code                             String                 nulls:          0 ( 0.00%)
+  - is_top                               Boolean                nulls:     16,954 ( 0.89%)
+
+================ STEP 2: EAN NORMALIZATION ================
+Zero-padded duplicate EANs collapsed in references: 49
+Verified orphan order EANs repaired: 0
+Top product table rows: 1,899,654 -> 1,899,325 unique (snapshot_date, ean_code_clean) | is_top==True: 17,026
+References unique ean_code_clean: 63,997 -> 63,947
+Orders ean_fix_rule counts:
+ shape: (2, 2)
+┌──────────────┬────────┐
+│ ean_fix_rule ┆ count  │
+│ ---          ┆ ---    │
+│ str          ┆ u32    │
+╞══════════════╪════════╡
+│ unmatched    ┆ 3      │
+│ exact        ┆ 967412 │
+└──────────────┴────────┘
+Orders ean_type counts:
+ shape: (3, 2)
+┌────────────────────────┬────────┐
+│ ean_type               ┆ count  │
+│ ---                    ┆ ---    │
+│ str                    ┆ u32    │
+╞════════════════════════╪════════╡
+│ standard_gtin          ┆ 791700 │
+│ variable_weight_or_plu ┆ 122531 │
+│ internal_vrac          ┆ 53184  │
+└────────────────────────┴────────┘
+
+================ STEP 3: ENRICH REFERENCES & IMPUTE ================
+  - main_category    imputed:  2,615 | remaining nulls:    103
+  - bio              imputed:  2,410 | remaining nulls:     95
+  - unit             imputed: 15,469 | remaining nulls:    746
+  - unit_quantity    imputed: 14,913 | remaining nulls:    892
+
+================ STEP 4 & 5: DISAMBIGUATE NAMES, TOP & PICKUP POINTS ================
+Orders with has_conflicting_names == True: 16996
+Orders with is_reused_code_ambiguous == True: 136147
+Distinct mining_item_id values: 39118
+Orders marked is_top_on_order_day == True: 114043
+Snapshots marked is_top == True: 32492
+
+=== PICKUP POINT SUMMARY ===
+Distinct pickup_point: 24 | Distinct shop_branch: 226
+shape: (25, 6)
+┌──────────────────┬──────────────────┬─────────────┬───────────────┬──────────────┬───────────┐
+│ pickup_point     ┆ shop_branch      ┆ order_lines ┆ unique_orders ┆ unique_users ┆ total_qty │
+│ ---              ┆ ---              ┆ ---         ┆ ---           ┆ ---          ┆ ---       │
+│ str              ┆ str              ┆ u32         ┆ u32           ┆ u32          ┆ f64       │
+╞══════════════════╪══════════════════╪═════════════╪═══════════════╪══════════════╪═══════════╡
+│ 1a1c842a643d33ce ┆ a5a5c77a53f3bd84 ┆ 10683       ┆ 5718          ┆ 136          ┆ 14443.0   │
+│ 142edab1280b2246 ┆ a5a5c77a53f3bd84 ┆ 10390       ┆ 5943          ┆ 116          ┆ 14899.0   │
+│ 2542941672fd21b8 ┆ a5a5c77a53f3bd84 ┆ 8696        ┆ 5021          ┆ 102          ┆ 12373.0   │
+│ b3233bd3323f1aee ┆ a5a5c77a53f3bd84 ┆ 7905        ┆ 4091          ┆ 101          ┆ 10157.0   │
+│ 48db013424cf43ec ┆ a5a5c77a53f3bd84 ┆ 7808        ┆ 4106          ┆ 72           ┆ 11189.0   │
+│ …                ┆ …                ┆ …           ┆ …             ┆ …            ┆ …         │
+│ 2e815a32c23cc1e2 ┆ 681c112345a19fa2 ┆ 4723        ┆ 2897          ┆ 96           ┆ 7755.0    │
+│ 142edab1280b2246 ┆ 8fbf3758005e6c86 ┆ 4674        ┆ 2759          ┆ 100          ┆ 7840.0    │
+│ c725efe5d28aff6d ┆ 681c112345a19fa2 ┆ 4616        ┆ 2691          ┆ 85           ┆ 8718.0    │
+│ 1a1c842a643d33ce ┆ 5105f1d7f3858094 ┆ 4485        ┆ 2719          ┆ 104          ┆ 5444.0    │
+│ 2542941672fd21b8 ┆ 8fbf3758005e6c86 ┆ 4477        ┆ 2724          ┆ 92           ┆ 7651.0    │
+└──────────────────┴──────────────────┴─────────────┴───────────────┴──────────────┴───────────┘
+
+Order date range: 2024-12-02 -> 2026-08-31
+Snapshot date range: 2024-01-01 -> 2026-08-31
+
+DQ summary:
+shape: (1, 10)
+┌──────────────┬──────────────┬───────────┬────────────────┬───┬──────────────────┬───────────────┬──────────────────────┬───────────────┐
+│ total_orders ┆ bad_quantity ┆ bad_price ┆ zero_old_price ┆ … ┆ expired_at_order ┆ unmatched_ean ┆ missing_pickup_point ┆ hard_dq_issue │
+│ ---          ┆ ---          ┆ ---       ┆ ---            ┆   ┆ ---              ┆ ---           ┆ ---                  ┆ ---           │
+│ u32          ┆ u32          ┆ u32       ┆ u32            ┆   ┆ u32              ┆ u32           ┆ u32                  ┆ u32           │
+╞══════════════╪══════════════╪═══════════╪════════════════╪═══╪══════════════════╪═══════════════╪══════════════════════╪═══════════════╡
+│ 967415       ┆ 0            ┆ 0         ┆ 131            ┆ … ┆ 68927            ┆ 3             ┆ 0                    ┆ 3             │
+└──────────────┴──────────────┴───────────┴────────────────┴───┴──────────────────┴───────────────┴──────────────────────┴───────────────┘
+
+Saved final cleaned datasets:
+ - /mnt/c/Users/denis/Codes/INFO-H423/data/processed/product_references_final.parquet
+ - /mnt/c/Users/denis/Codes/INFO-H423/data/processed/customer_orders_final.parquet
+ - /mnt/c/Users/denis/Codes/INFO-H423/data/processed/product_snapshots_final.parquet
+ - /mnt/c/Users/denis/Codes/INFO-H423/data/processed/product_top_final.parquet
+ - /mnt/c/Users/denis/Codes/INFO-H423/data/processed/pickup_point_daily_final.parquet
+
+================ CHECK 1: FILE PRESENCE & SHAPES ================
+  - references     (product_references_final.parquet):     63,947 rows x 15 cols
+  - orders         (customer_orders_final.parquet):    967,415 rows x 43 cols
+  - snapshots      (product_snapshots_final.parquet):  2,977,828 rows x 35 cols
+  - top            (product_top_final.parquet):  1,899,325 rows x  5 cols
+  - pickup_daily   (pickup_point_daily_final.parquet):    351,912 rows x 13 cols
+
+================ CHECK 2: KEY UNIQUENESS & OVERLAPS ================
+  - references duplicate ean_code_clean: 0
+  - top duplicate (snapshot_date, ean_code_clean): 0
+  - snapshots duplicate (snapshot_date, shop_branch, sku): 0
+  - pickup_point_daily duplicate keys: 0
+  - order SKUs present in snapshots: 372,972 / 373,117
+  - order (date, ean) pairs matching snapshots: 460,254 / 460,440
+
+================ CHECK 3: WORKSTREAM READINESS CHECKS ================
+  - snapshots is_top==True rows: 32,492 / 2,977,828
+  - orders is_top_on_order_day==True rows: 114,043 / 967,415
+  - snapshot rows with start != sold + end: 3,547
+  - unique customers (user_id): 1,000 | unique orders: 141,153
+  - unique pickup_point: 24 | unique shop_branch: 226
+  - pickup_point_daily rows: 351,912 | null pickup_point rows in orders: 0
+  - baskets with >=2 lines: 127,017 / 141,153 (90.0%)
+  - distinct mining_item_id: 39,118 | distinct product_concept: 3,382
+  - orders with has_conflicting_names==True: 16,996 / 967,415 (1.76%)
+  - snapshots with has_conflicting_names==True: 41,270 / 2,977,828 (1.39%)
+
+  Expiry window summary by date_type:
+shape: (2, 7)
+┌───────────┬────────┬──────────────────────┬───────────────────────────┬─────────────────┬─────────────────┬─────────────────┐
+│ date_type ┆ rows   ┆ past_expiry_at_order ┆ more_than_90d_past_expiry ┆ min_days_to_exp ┆ med_days_to_exp ┆ max_days_to_exp │
+│ ---       ┆ ---    ┆ ---                  ┆ ---                       ┆ ---             ┆ ---             ┆ ---             │
+│ str       ┆ u32    ┆ u32                  ┆ u32                       ┆ i64             ┆ f64             ┆ i64             │
+╞═══════════╪════════╪══════════════════════╪═══════════════════════════╪═════════════════╪═════════════════╪═════════════════╡
+│ DDM       ┆ 257113 ┆ 68882                ┆ 173                       ┆ -1831           ┆ 77.0            ┆ 9160            │
+│ DLC       ┆ 710302 ┆ 45                   ┆ 1                         ┆ -357            ┆ 1.0             ┆ 2920            │
+└───────────┴────────┴──────────────────────┴───────────────────────────┴─────────────────┴─────────────────┴─────────────────┘
+
+================ CHECK 4: STATISTICAL IMPACT OF UNCERTAINTIES ================
+
+--- 4A. ORDERS UNCERTAINTY EXPOSURE (WS3, WS5, WS6) ---
+Uncertainty / Flag               |  Rows % |   Qty % |   Rev % | Baskets % | Verdict
+------------------------------------------------------------------------------------------------------------
+Hard DQ issues (unmatched/bad)   |   0.00% |   0.00% |   0.00% |     0.00% | NEGLIGIBLE (<0.5%)
+Zero/missing old_price           |   0.01% |   0.02% |   0.00% |     0.09% | NEGLIGIBLE (<0.5%)
+Price increased (new > old)      |   0.00% |   0.00% |   0.01% |     0.02% | NEGLIGIBLE (<0.5%)
+DLC sold past expiry (<0d)       |   0.00% |   0.00% |   0.00% |     0.03% | NEGLIGIBLE (<0.5%)
+DDM sold >90d past expiry        |   0.02% |   0.02% |   0.02% |     0.12% | NEGLIGIBLE (<0.5%)
+DDM sold 0..90d past expiry      |   7.10% |   7.99% |   6.19% |    27.56% | MATERIAL (>=5% - handle explicitly)
+Conflicting names on EAN         |   1.76% |   1.60% |   1.56% |    10.98% | MINOR (<5% - safe with flags)
+Reused/PLU/ambiguous EAN         |  14.07% |  13.38% |  20.85% |    50.39% | MATERIAL (>=5% - handle explicitly)
+Missing main_category on order   |   0.04% |   0.04% |   0.04% |     0.29% | NEGLIGIBLE (<0.5%)
+Missing unit_quantity on order   |   0.50% |   0.43% |   0.61% |     3.29% | MINOR (<5% - safe with flags)
+
+--- 4B. SNAPSHOTS UNCERTAINTY EXPOSURE (WS3 AVAILABILITY & SELL-THROUGH) ---
+Snapshot Uncertainty               |  Rows % | Sold Qty % | Start Qty % | Verdict
+------------------------------------------------------------------------------------------------------
+Inventory diff (start != sold+end) |   0.12% |      0.28% |       0.21% | NEGLIGIBLE (<0.5%)
+Negative quantity_sold             |   0.01% |     -0.00% |       0.01% | NEGLIGIBLE (<0.5%)
+Zero start-of-day stock            |   1.24% |      0.00% |       0.00% | MINOR (<5% - safe with flags)
+Absent from product_top table      |   0.00% |      0.00% |       0.00% | NEGLIGIBLE (<0.5%)
+Reused/PLU/ambiguous EAN           |  18.12% |     14.20% |       2.97% | MATERIAL (>=5% - handle explicitly)
+
+--- 4C. CATALOG IMPUTATION IMPACT WEIGHTED BY ORDER VOLUME ---
+  - main_category_imputed   : catalog= 4.09% | order_rows= 1.09% | order_qty= 1.07% -> MINOR (<5% - safe with flags)
+  - bio_imputed             : catalog= 3.77% | order_rows= 0.16% | order_qty= 0.16% -> NEGLIGIBLE (<0.5%)
+  - unit_imputed            : catalog=24.19% | order_rows= 6.19% | order_qty= 5.84% -> MATERIAL (>=5% - handle explicitly)
+  - unit_quantity_imputed   : catalog=23.32% | order_rows=12.21% | order_qty=11.50% -> MATERIAL (>=5% - handle explicitly)
+```
+
+# Note idée Robin
 ### Daily sailes forecasting :
 - utiliser le fait de rajouter is_top parameter dans les features pour voir si ca améliore les résultats. (jointure (EAN, date) entre product_top et pickup_point_order).
 - Ne pas interpeter 0 ventes = 0 demande à cause d'un manque de stock -> parametre is_out_of_stock dans les features ?

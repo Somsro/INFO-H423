@@ -359,7 +359,7 @@ def evaluate(test_keys, prediction: pl.DataFrame, group_cols: list[str] | None =
     return compute_wape(evaluation)
 
 if __name__ == "__main__":
-    from ...config import CLEAN_DATA
+    from src.config import CLEAN_DATA
 
     FORECAST_DIR = CLEAN_DATA / "forecast"
 
