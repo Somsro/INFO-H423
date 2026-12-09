@@ -60,8 +60,7 @@ def build_fact_availability(inp: Path) -> pd.DataFrame:
     f["date"] = to_date(f["date"])
     f["stock_start"] = f["stock_start"].round().astype("int32")
     f["stock_end"] = f["stock_end"].round().astype("int32")
-    # A product is on sale if at least one unit was put on sale at the start of the day.
-    f["on_sale"] = f["stock_start"] > 0
+    f["on_sale"] = f["stock_start"] > 0 # Stock is considered shared among PP so if a product has > 0 stock, it is considered on sale for all PP
     return f[["date", "ean_code", "on_sale", "stock_start", "stock_end", "is_top"]]
 
 

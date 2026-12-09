@@ -29,4 +29,8 @@ output/
 
 src/assets/__pycache__
 
+<<<<<<< HEAD
 requirements.txt
+=======
+.ruff_cache
+>>>>>>> ws3

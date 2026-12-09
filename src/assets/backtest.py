@@ -1,142 +1,132 @@
 """
-Backtest.py will be used to evaluate the performance of a model.
-It will contain also baselines : the naives approach (yesterday, last week and mobile average)
+Backtest.py evaluates forecasting models against simple baselines.
+
+All baselines are CALENDAR-based (same logic as the lag features of the LightGBM):
+    naive     : last observed value of the series
+    snaive    : value 7 calendar days ago (same weekday last week)
+    ma4       : mean of the values 7, 14, 21 and 28 calendar days ago (same weekday, last 4 weeks)
+    k_average : mean of the last 7 calendar days (current day excluded)
+    zero      : always predicts 0 (a forecast must beat this one to be useful on sparse series)
+
+Rule for missing history (no value at the needed date): the baseline forecast is 0.
+The same rule must be applied to the AI model so that every model is scored on the same rows.
 """
 
 import polars as pl
-import numpy as np
-from src.assets.panel import build_pp_day_panel
+from src.assets.panel import build_pp_day_panel, build_pp_concept_panel, build_city_level_panel
 
 
-MODELS = ["naive", "snaive", "k_average", "ma4"] # Baseline models to compare with the AI model
+MODELS = ["naive", "snaive", "k_average", "ma4", "zero"]  # Baseline models to compare with the AI model
 
 
-def baseline_forecast(hist: np.ndarray, h: int, kind: str, season=7, k=7):
-    """ 
-    Return a forecast of length h based on the history using basline methods.
-    kind : "naive" (last value), "snaive" (last value of the same season),
-            "k_average" (moving average of the last k values),
-            "ma4" (moving average of the last 4 values of the same season)
+def calendar_baselines(panel: pl.DataFrame, id_cols, test_start, value_col: str = "units",
+                       date_col: str = "date") -> pl.DataFrame:
+    """One row per (series, date) with date >= test_start, with the actual value and one column per baseline.
 
+    panel : (id_cols, date, units) as built in panel.py (rows only exist when the level is on sale)
+    id_cols : columns that define a series (ex. ["pickup_point", "product_concept"])
+    test_start : first date to evaluate (use the same date as the test set of the AI model)
     """
-    if kind == "naive":
-        return np.repeat(hist[-1], h) # Returns h time the last value of history
-    if kind == "snaive":
-        return np.array([hist[-season + (i % season)] for i in range(h)]) # Repeat the last value of the same season h times.
-    if kind == "k_average":
-        return np.repeat(hist[-k:].mean(), h) # Take the average of the last k values and repeat it h times.
-    if kind == "ma4": # Take the average of the last 4 values of the same season and repeat it h times. (Thus, the minimum history length needs to be 4*season)
-        forecasts = []
-        for horizon_step in range(h):
-            values = []
-            index = len(hist) - season + horizon_step % season
+    ent = list(id_cols)
+    keys = [*ent, date_col]
+    f = panel.select(*keys, pl.col(value_col).alias("actual"))
 
-            for _ in range(4):
-                values.append(hist[index])
-                index -= season
+    # Calendar lags : the value of the same series N days earlier (null if the level was not on sale that day)
+    for lag in (7, 14, 21, 28):
+        hist = panel.select(*ent, (pl.col(date_col) + pl.duration(days=lag)).alias(date_col),
+                            pl.col(value_col).alias(f"lag_{lag}"))
+        f = f.join(hist, on=keys, how="left")
 
-            forecast = sum(values) / 4
-            forecasts.append(np.mean(forecast))
-        return np.array(forecasts)
-    raise ValueError(f"Unknown baseline : {kind}")
+    f = f.sort(*ent, date_col).with_columns(
+        # last observed value of the series (previous row)
+        pl.col("actual").shift(1).over(ent).alias("naive"),
+        # mean of the last 7 calendar days, current day excluded (closed="left") -> no leakage
+        pl.col("actual").rolling_mean_by(date_col, window_size="7d", closed="left").over(ent).alias("k_average"),
+    )
+
+    return (f.filter(pl.col(date_col) >= test_start)  # filter AFTER computing, so the history before test_start is used
+             .with_columns(
+                 pl.col("lag_7").alias("snaive"),
+                 pl.mean_horizontal("lag_7", "lag_14", "lag_21", "lag_28").alias("ma4"),  # ignores missing values
+                 pl.lit(0.0).alias("zero"))
+             .select(*keys, "actual", *MODELS)
+             .with_columns(pl.col(m).fill_null(0.0) for m in MODELS))
 
 
-def rolling_origin(y: np.ndarray, first_origin: int, h: int, step: int = 1):
+def backtest_panel(panel: pl.DataFrame, id_cols, test_start, value_col: str = "units",
+                   date_col: str = "date", models=MODELS) -> pl.DataFrame:
+    """Backtest of the baselines on a panel (horizon = 1 day, one forecast for every date >= test_start).
+    Returns a long table : (id_cols, date, model, forecast, actual)"""
+    wide = calendar_baselines(panel, id_cols, test_start, value_col, date_col)
+    return (wide.unpivot(index=[*id_cols, date_col, "actual"], on=list(models),
+                         variable_name="model", value_name="forecast")
+                .select(*id_cols, date_col, "model", "forecast", "actual"))
+
+
+def add_model(results: pl.DataFrame, predictions: pl.DataFrame, id_cols, name: str,
+              date_col: str = "date") -> pl.DataFrame:
+    """Add an AI model to the long results table, scored on exactly the same (series, date) rows as the baselines.
+    predictions : (id_cols, date, forecast). Rows missing from the predictions get the same rule as baselines : 0."""
+    keys = [*id_cols, date_col]
+    rows = (results.filter(pl.col("model") == results["model"][0]).select(*keys, "actual")
+            .join(predictions.select(*keys, "forecast"), on=keys, how="left")
+            .with_columns(pl.col("forecast").fill_null(0.0), pl.lit(name).alias("model"))
+            .select(*id_cols, date_col, "model", "forecast", "actual"))
+    return pl.concat([results, rows])
+
+
+def summarize(df: pl.DataFrame, by=("model",), group_cols=None, date_col: str = "date") -> pl.DataFrame:
+    """WAPE and bias per model (or per model and anything in `by`).
+
+    group_cols : if given, forecasts and actuals are SUMMED per (date, group_cols, model) BEFORE computing the errors.
+        ex. group_cols=[] -> total of the city per day ; group_cols=["pickup_point"] -> total per pickup point per day.
+        Default (None) : error measured at the level of the series (the finest one).
     """
-    returns a tuple with t (the index of the origin), the available history so far (y[:t]) and the future (y[t:t+h])
-    """
-    for t in range(first_origin, len(y) - h + 1, step):
-        yield t, y[:t], y[t:t + h]
-
-def mase_scale(train: np.ndarray, season=7):
-    """ Compute the average absolute error of 'season' periods.
-    (for ex if season=2, the 2 previous predicted value have error of 1 and 2, mase = (1+2)/2 = 1.5)
-    """
-    return np.abs(train[season:] - train[:-season]).mean()
-
-def backtest_detailed(y, first_origin, h=7, step=7, season=7, models=MODELS, dates=None):
-    """1 line per (origin, model, horizon) showing the forecast, actual value and the scale that will be used for mase
-    y : array of values to forecast
-    first_origin : index of the array where we start to evaluate the forecast (so we know the history before that)
-    h : forecast horizon (how many steps in the future we want to forecast compared to first_origin)
-    step : step between each forecast
-    season : seasonal period (for ex 7 for weekly seasonality, ie monday prediction is based on last monday)
-    
-    """
-    rows = []
-    for t, train, actual in rolling_origin(y, first_origin, h, step):
-        scale = mase_scale(train, season)
-        for m in models:
-            f = baseline_forecast(train, h, m, season)
-            for i in range(h): # For every horizon, we add a line with the forecast, the actual value and mase)
-                rows.append((t, m, i + 1, dates[t + i] if dates is not None else None, float(f[i]), float(actual[i]), float(scale)))
-    return pl.DataFrame(rows, schema=["origin", "model", "step", "date", "forecast", "actual", "scale"], orient="row")
-
-def summarize(df: pl.DataFrame, by=("model",)) -> pl.DataFrame:
-    """Create a summary of the backtest results. By default, summarized by model. (can also be by model and horizon for example)"""
+    if group_cols is not None:
+        df = df.group_by([date_col, *group_cols, "model"]).agg(pl.col("forecast").sum(), pl.col("actual").sum())
     err = pl.col("forecast") - pl.col("actual")
     return (df.group_by(list(by)).agg(
         (err.abs().sum() / pl.col("actual").sum()).alias("wape"),
         (err.sum() / pl.col("actual").sum()).alias("bias_pct"),
-        (err.abs() / pl.col("scale")).filter(pl.col("scale").is_finite()).mean().alias("mase"),
-        pl.col("origin").n_unique().alias("n_origins"),
+        pl.col(date_col).n_unique().alias("n_dates"),
+        pl.len().alias("n_rows"),
     ).sort(list(by)))
-
-def backtest_panel(panel: pl.DataFrame, id_cols, value_col="units", date_col="date", first_eval_date=None,
-                   h=7, step=7, season=7, min_history=28, exclude_dates=None, models=MODELS):
-    """Do a backtest on each series of a CONTINUOUS panel (see panel.py).
-    id_cols : list of columns that defines a series we are testing (ex. ["pickup_point", "product_concept"])
-    value_col : column containing the values to forecast
-    date_col : column containing the dates
-    first_eval_date : first date to evaluate (if None, use min_history)
-    h : forecast horizon
-    step : step between each forecast
-    season : seasonal period
-    min_history : minimum history to consider (by default 28 day so we have at least 4 weeks of data)
-    (opt) first_eval_date : minimum date to evaluate (if None, use min_history)
-    exclude_dates : jours fermés à ne pas scorer (ex. dimanches 2024), car ce ne sont pas de vrais zéros."""
-    out = [] # Result of each series
-    for key, g in panel.sort(date_col).group_by(id_cols, maintain_order=True): # For each series
-        y = g[value_col].to_numpy().astype(float) # Not integer in case it's not units
-        dates = g[date_col].to_list()
-        first = min_history # 1st index to evaluate (we need at least min_history points to train the model)
-        if first_eval_date is not None: # Finds the first index where the date is >= first_eval_date (if any, else last index)
-            first = max(first, next((i for i, d in enumerate(dates) if d >= first_eval_date), len(dates)))
-        if len(y) < first + h: # If serie is too short (no 'first' + horizon points to evaluate)
-            continue
-        df = backtest_detailed(y, first, h, step, season, models, dates)
-        for c, v in zip(id_cols, key): # Key contains the values of the id_cols. The zip links them together.
-            df = df.with_columns(pl.lit(v).alias(c)) # Add the column c with value v to the df (for all the lines of this series)
-            out.append(df)
-    df = pl.concat(out) # Make a single dataframe with all the series results
-    if exclude_dates:
-        df = df.filter(~pl.col("date").is_in(list(exclude_dates)))
-    return df
 
 
 def AI_vs_baselines(model_wape: float, baselines: pl.DataFrame) -> dict:
-    """How much better is the AI model compared to the best baseline (if return > 0, AI model is better)."""
+    """How much better is the AI model compared to the best baseline (if return > 0, AI model is better).
+    baselines : output of summarize (only the baseline rows, same level of aggregation as model_wape)."""
     best = baselines.sort("wape").row(0, named=True)
     return {"meilleure_baseline": best["model"], "wape_baseline": best["wape"],
             "gain_relatif": 1 - model_wape / best["wape"]}
 
 
+if __name__ == "__main__":
+    import datetime
+    TEST_START = datetime.date(2026, 7, 1)  # same date as the start of the AI model's test set
 
+    fa = pl.read_parquet("data/processed/forecast/fact_availability.parquet")
+    fs = pl.read_parquet("data/processed/forecast/fact_sales.parquet")
+    fs = fs.filter(pl.col("date") <= fa["date"].max())  # fact_sales goes 1 day further than fact_availability
+    pp = pl.read_parquet("data/processed/forecast/dim_pickup_point.parquet")
+    prod = (pl.read_parquet("data/processed/forecast/dim_product.parquet")
+              .with_columns(pl.col("main_category").fill_null("Unknown")))  # Some products have no main_category
 
-sales = pl.read_parquet("data/processed/fact_sales.parquet")
-pickup_points = pl.read_parquet("data/processed/dim_pickup_point.parquet")
+    pp_day = build_pp_day_panel(fs, pp)
+    pp_concept = build_pp_concept_panel(fs, fa, prod, pp_day)
+    city_concept = build_city_level_panel(fs, fa, prod, "product_concept")
 
-# Une série quotidienne de ventes par pickup point
-panel = build_pp_day_panel(sales, pickup_points)
+    res_pp = backtest_panel(pp_concept, ["pickup_point", "product_concept"], TEST_START)
+    res_city = backtest_panel(city_concept, ["product_concept"], TEST_START)
 
-results = backtest_panel(
-    panel,
-    id_cols=["pickup_point"],
-    h=1,
-    step=1,
-    min_history=28,
-)
+    print("Pickup point x concept : error per (pickup point, concept, day)")
+    print(summarize(res_pp))
+    print("Pickup point x concept : error per (pickup point, day)")
+    print(summarize(res_pp, group_cols=["pickup_point"]))
+    print("Pickup point x concept : error on the total of the city per day")
+    print(summarize(res_pp, group_cols=[]))
 
-# Global comparison of the models (all pickup points together)
-table_modeles = summarize(results, by=("model",))
-print(table_modeles)
+    print("City x concept : error per (concept, day)")
+    print(summarize(res_city))
+    print("City x concept : error on the total of the city per day")
+    print(summarize(res_city, group_cols=[]))
