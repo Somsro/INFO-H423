@@ -490,8 +490,6 @@ Reused/PLU/ambiguous EAN           |  18.12% |     14.20% |       2.97% | MATERI
 
 # Workstream 5: Customer Intelligence (Segmentation, Churn & Next-Purchase)
 
-**Project:** INFO-H423 — Happy Hours Market
-
 **Pipeline Module:** `src/INFO_H423/defs/ws5/assets.py`
 
 
