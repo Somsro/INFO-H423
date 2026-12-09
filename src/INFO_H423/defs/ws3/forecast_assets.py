@@ -365,13 +365,13 @@ def pp_is_top_effect(
             (pl.col("date") >= forecast_cutoff)
             & pl.col("units").is_not_null()
         )
-        .sample(fraction=1.0, shuffle=True, seed=42)
+        .sort("units", descending=True)
         .unique( # Have several concepts and not all the same (head(10) would give first 10 which are all the same concept)
             subset=["product_concept"],
             keep="first",
             maintain_order=True,
         )
-        .head(10)
+        .head(100)
     )
     effect = forecasting.compare_is_top_effect(
         pp_forecast_model,
