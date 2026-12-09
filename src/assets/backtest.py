@@ -13,7 +13,7 @@ The same rule must be applied to the AI model so that every model is scored on t
 """
 
 import polars as pl
-from src.assets.panel import build_pp_day_panel, build_pp_concept_panel, build_city_level_panel
+from assets.panel import build_pp_day_panel, build_pp_concept_panel, build_city_level_panel
 
 
 MODELS = ["naive", "snaive", "k_average", "ma4", "zero"]  # Baseline models to compare with the AI model
