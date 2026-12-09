@@ -10,7 +10,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_OUTPUT = PROJECT_ROOT / "data" / "output"   # workstream results (Dagster assets)
 CLEAN_OUTPUT = PROJECT_ROOT / "output"           # cleaning pipeline results
 
-WS5_DIR = Path("/home/disde/INFO-H423/data/output/ws5")
+WS5_DIR = PROJECT_ROOT / "data" / "output" / "ws5"
+
 FILES = {
     "WS6 - companions": DATA_OUTPUT / "ws6" / "ws6_companions_tagged.parquet",
     "WS6 - rules": DATA_OUTPUT / "ws6" / "ws6_rules.parquet",
