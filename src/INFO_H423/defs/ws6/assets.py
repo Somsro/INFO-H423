@@ -3,7 +3,7 @@
 
 from datetime import date
 from pathlib import Path
-from src.config import FILES, OUTPUT_DIR
+from config import FILES, OUTPUT_DIR
 
 import dagster as dg
 import pandas as pd

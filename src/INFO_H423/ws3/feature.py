@@ -275,7 +275,7 @@ if __name__ == "__main__":
     # Save city x product_concept and PP x product_concept features to parquet to use it in the forcasting pipeline
 
     from .panel import build_forecast_panels
-    from ..config import CLEAN_DATA
+    from ...config import CLEAN_DATA
 
     FORECAST_DIR = CLEAN_DATA / "forecast"
 

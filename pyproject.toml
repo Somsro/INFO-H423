@@ -5,6 +5,7 @@ version = "0.1.0"
 dependencies = [
     "dagster==1.13.30",
     "duckdb>=2.0.0",
+    "lightgbm>=4.7.0",
     "matplotlib>=3.11.2",
     "mlxtend>=0.25.0",
     "pandas>=3.1.1",

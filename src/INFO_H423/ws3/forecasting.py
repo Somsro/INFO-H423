@@ -73,14 +73,8 @@ def _encode_features(features: pl.DataFrame) -> pl.DataFrame:
     return encoded
 
 
-def split_data(features: pl.DataFrame, test_size: float = 0.2):
-    """Split labeled feature rows chronologically, keeping the newest dates for testing.
-    
-    features is the parquet file created by build_feature().
-
-    Returns:
-        X_train, y_train, X_test, y_test, test_series, cutoff
-    """
+def get_split_cutoff(features: pl.DataFrame, test_size: float = 0.2) -> date:
+    """Return the first date in the chronological holdout set."""
     if not 0 < test_size < 1:
         raise ValueError("test_size must be between 0 and 1")
 
@@ -92,8 +86,20 @@ def split_data(features: pl.DataFrame, test_size: float = 0.2):
     split_index = int(dates.len() * (1 - test_size)) # index* % of Test_size
     if split_index == 0 or split_index == dates.len():
         raise ValueError("test_size is too small or too large for the number of distinct dates")
-    
-    cutoff = dates[split_index]
+
+    return dates[split_index]
+
+
+def split_data(features: pl.DataFrame, test_size: float = 0.2):
+    """Split labeled feature rows chronologically, keeping the newest dates for testing.
+
+    features is the parquet file created by build_feature().
+
+    Returns:
+        X_train, y_train, X_test, y_test, test_series, cutoff
+    """
+    cutoff = get_split_cutoff(features, test_size)
+    data = features.filter(pl.col("units").is_not_null())
     train = data.filter(pl.col("date") < cutoff)
     test = data.filter(pl.col("date") >= cutoff)
 
@@ -325,7 +331,7 @@ def evaluate(test_keys, prediction: pl.DataFrame, group_cols: list[str] | None =
     return compute_wape(evaluation)
 
 if __name__ == "__main__":
-    from ..config import CLEAN_DATA
+    from ...config import CLEAN_DATA
 
     FORECAST_DIR = CLEAN_DATA / "forecast"
 

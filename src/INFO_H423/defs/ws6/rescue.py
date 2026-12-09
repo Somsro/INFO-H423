@@ -3,7 +3,7 @@
 import re
 import unicodedata
 from datetime import timedelta
-from src.config import FILES
+from config import FILES
 
 import dagster as dg
 import pandas as pd

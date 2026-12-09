@@ -1,5 +1,5 @@
 import polars as pl
-from ..config import CLEAN_DATA
+from config import CLEAN_DATA
 
 FORECAST_DIR = CLEAN_DATA / "forecast"
 
@@ -126,10 +126,22 @@ def build_pp_category_panel(fs, fa, prod, pp_day): return build_pp_level_panel(f
 def build_pp_concept_panel(fs, fa, prod, pp_day):  return build_pp_level_panel(fs, fa, prod, pp_day, "product_concept")
 
 
-def build_forecast_panels(fs, pp, fa, prod):
-    fs = fs.filter(pl.col("date") <= fa["date"].max()) # We need to remove last date because fact_sales goes 1 day further than fact_availability so it creates inconsistences.
-    prod = prod.with_columns(pl.col("main_category").fill_null("Unknown")) # Some products have no main_category, we replace it by "Unknown" to avoid problems when grouping by main_category.
+def filter_fact_sales_to_availability(
+    fact_sales: pl.DataFrame,
+    fact_availability: pl.DataFrame,
+) -> pl.DataFrame:
+    """Keep sales only through the last date with availability data."""
+    return fact_sales.filter(pl.col("date") <= fact_availability["date"].max())
 
+
+def prepare_dim_product_for_panels(dim_product: pl.DataFrame) -> pl.DataFrame:
+    """Replace missing categories so they can be included in category panels."""
+    return dim_product.with_columns(pl.col("main_category").fill_null("Unknown"))
+
+
+def build_forecast_panels(fs, pp, fa, prod):
+    fs = filter_fact_sales_to_availability(fs, fa) # We need to remove last date because fact_sales goes 1 day further than fact_availability so it creates inconsistences.
+    prod = prepare_dim_product_for_panels(prod) # Some products have no main_category, we replace it by "Unknown" to avoid problems when grouping by main_category.
 
     panel = build_pp_day_panel(fs, pp)
     cat = build_pp_category_panel(fs, fa, prod, panel)
