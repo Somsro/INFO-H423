@@ -11,14 +11,14 @@ import polars as pl
 from mlxtend.frequent_patterns import association_rules, fpgrowth
 from mlxtend.preprocessing import TransactionEncoder
 
-# --- Paths ---------------------------------------------------------------
+# Paths
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 ORDERS_CLEAN = FILES["orders"]
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT = OUTPUT_DIR / "ws6"
 OUTPUT.mkdir(parents=True, exist_ok=True)
 
-# --- Settings (tuned) -------------------------------------------------
+# Settings (tuned)
 BASKET_ID = "order_id"
 LEVEL = "product_concept"     # "mining_item_id" / "product_concept" / "main_category"
 EXCLUDE_AMBIGUOUS = False     # True = sensitivity run without ambiguous codes
@@ -34,7 +34,7 @@ SPLIT_DATE = date(2026, 3, 1)  # train = before, test = from this date on
 GROUP = "ws6"
 
 
-# --- Helpers ---------------------------------------------------------------
+# Helpers
 def _onehot(item_lists: list[list[str]]) -> pd.DataFrame:
     encoder = TransactionEncoder()
     matrix = encoder.fit(item_lists).transform(item_lists, sparse=True)
@@ -82,28 +82,7 @@ def _evaluate_on(rules: pd.DataFrame, item_lists: list[list[str]]) -> pd.DataFra
     return pd.DataFrame(out)
 
 
-# --- Assets ----------------------------------------------------------------
-@dg.asset(group_name=GROUP)
-def ws6_order_lines(context: dg.AssetExecutionContext) -> pl.DataFrame:
-    """Clean order lines from the cleaning pipeline, filtered for basket analysis."""
-    df = pl.read_parquet(ORDERS_CLEAN)
-    n_raw = df.height
-    df = df.filter(~pl.col("dq_bad_quantity"))
-    if EXCLUDE_AMBIGUOUS:
-        df = df.filter(~pl.col("is_reused_code_ambiguous"))
-    context.add_output_metadata(
-        {
-            "rows_in": n_raw,
-            "rows_out": df.height,
-            "rows_unmatched_ean": int(df["dq_unmatched_ean"].sum()),
-        }
-    )
-    return df.select(
-        BASKET_ID, "order_date", "mining_item_id",
-        "product_concept", "main_category", "product_name",
-    )
-
-
+# Assets
 @dg.asset(group_name=GROUP)
 def ws6_order_lines(context: dg.AssetExecutionContext) -> pl.DataFrame:
     """Clean order lines from the cleaning pipeline, filtered for basket analysis."""

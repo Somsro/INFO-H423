@@ -13,17 +13,17 @@ from .assets import GROUP, OUTPUT
 
 SNAPSHOTS_CLEAN = FILES["snapshots"]
 
-# --- Settings ---------------------------------------------------------------
-RESCUE_LAST_DAYS = 30      # build pairings for the last N snapshot days (dashboard date picker)
-HORIZON_DAYS = 1           # "at risk" = 0..HORIZON_DAYS days of sale left
-DDM_GRACE_DAYS = 90        # DDM products may be sold up to 90 days after the date
-TOP_N = 3                  # companions suggested per at-risk product
-MIN_RESCUE_LIFT = 2.0      # only clearly linked companions (avoids generic popular items)
+# Settings
+RESCUE_LAST_DAYS = 30      # pairings are made for the last N snapshot days
+HORIZON_DAYS = 1           # a product is considered urgent. Must be sold today or tomorrow
+DDM_GRACE_DAYS = 90        # DDM products may be sold up to 90 days after the date, as per the 
+TOP_N = 3                  # number of companions to keep for each urgent product
+MIN_RESCUE_LIFT = 2.0      # ensures clear evidence of a link between the products (e.g. 2x more likely to be bought together than by chance)
 
 _STOPWORDS = {"aux", "les", "des", "une", "pour", "avec", "sans", "bio"}
 
 
-# --- Helpers ----------------------------------------------------------------
+# Helper functions
 def _head_word(name: str) -> str:
     """First meaningful word of a concept name, lowercased, no accents, no plural."""
     folded = unicodedata.normalize("NFKD", name)
@@ -34,7 +34,7 @@ def _head_word(name: str) -> str:
     return re.sub(r"[sx]$", "", words[0])
 
 
-# --- Assets -----------------------------------------------------------------
+# Assets
 @dg.asset(group_name=GROUP)
 def ws6_companions_tagged(
     context: dg.AssetExecutionContext, ws6_companions: pd.DataFrame
@@ -62,7 +62,7 @@ def ws6_companions_tagged(
 
 @dg.asset(group_name=GROUP)
 def ws6_daily_stock(context: dg.AssetExecutionContext) -> pl.DataFrame:
-    """Stock on sale per product and day (last RESCUE_LAST_DAYS days), with days of sale left."""
+    """Stock on sale per product and day (over the last days as defined by RESCUE_LAST_DAYS), with days of sale left."""
     snaps = pl.scan_parquet(SNAPSHOTS_CLEAN)
     last_day = snaps.select(pl.col("snapshot_date").max()).collect().item()
     first_day = last_day - timedelta(days=RESCUE_LAST_DAYS - 1)

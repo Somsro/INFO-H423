@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 from pathlib import Path
-from src.config import CLEAN_DATA, FILES, OUTPUT_DIR
+from config import CLEAN_DATA, FILES, OUTPUT_DIR
 
 import dagster as dg
 import numpy as np

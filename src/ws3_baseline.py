@@ -6,7 +6,7 @@ It will contain also baselines : the naives approach (yesterday, last week and m
 from pprint import pp
 
 import polars as pl
-from src.INFO_H423.src.ws3.panel import build_pp_day_panel, build_pp_concept_panel, build_city_level_panel
+from INFO_H423.src.ws3.panel import build_pp_day_panel, build_pp_concept_panel, build_city_level_panel
 
 
 MODELS = ["naive", "snaive", "k_average", "ma4"] # Baseline models to compare with the AI model
