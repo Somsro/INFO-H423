@@ -42,6 +42,15 @@ Install the required dependencies:
 pip install -e ".[dev]"
 ```
 
+### Run the cleaning pipeline
+Place the data in folder root/data/raw then run:
+
+```bash
+python src/cleaning_pipeline.py
+```
+
+This saves the cleaned data into src/data/processed, these files are mandatory for th dagster pipeline.
+
 ### Running Dagster
 
 Start the Dagster UI web server:
