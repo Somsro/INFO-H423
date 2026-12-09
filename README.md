@@ -77,7 +77,7 @@ Global model : one model for all products with LightGBM so we could work with pr
 Cons of LightGBM : struggle with trends extrapolation. But we could use a hybrid model with LightGBM and Prophet to capture trends. prophet predicts trend and seasonality, give the prediction to LightGBM as a feature.
 - Faire une comparaison entre lightGBM et juste moyenne des 4 derniers jours ou moyenne mobile sur 7 jours (prendre la moyenne des 4 derniers mercredi pour predict le mercredi prochain par exemple). Comme ça on sait si le modele est vrm utile ou pas.
 - Assumption : Si il n'y a eu aucune vente d'un produit dans aucun pickup point, c'est que la ville était fermée. (donc on ne dit pas qu'on a vendu 0 produit alors que en fait c'était fermé, comme ça le model ne va pas apprendre que 0 vente = 0 demande). Par contre, si y a eu au moins 1 vente dans un pick up, on les suppose tous ouverts. (c'est qd mm une heavy assumption mais on est obligé de faire ça vu qu'on a pas d'info sur les jours de fermeture).
-- (Probleme : impossible de savoir le stock qu'a un pickup point au début du jour. Enft si je crois on peut savoir avec la table snapshot) Assumption : on suppose que le stock est commun entre les pickup points. Donc si il y a eu une vente de ce produit dans un pickup point, c'est que le stock était != 0
+- Assumption : on suppose que le stock est commun entre les pickup points. Donc si il y a eu une vente de ce produit dans un pickup point, c'est que le stock était != 0. (fact_availability met on_sale = True si le start_stock > 0, or c'est pas une condition suffisante car certains produits ont été vendu dans fact_sales alors que le start_stock = 0). Donc j'ai fait en sorte de garder les lignes dans fact_sales même si le start_stock = 0.
 - Faut faire gaffe que si le remaining stock == 0 alors qu'au début on avait du stock, ça limite nos vente qu'on peut interpreter comme une demande nulle. Or si on avait + de stock peut etre on aurait vendu plus.
 - Granularité city x product_concept far better than pickup point x product_concept. So instead we train a model on the 1st granularity and then we calculate the share of each pickup point.
 - If at least of product of a product_concept is "on top", then we consider the whole product_concept as "on top". (it is too big of an assumption to have the same logic for main_category because it is too broad).
@@ -109,14 +109,84 @@ pickup_point	pickup_point_hash
 - Holidays : taken from the package holidays in belgium.
 - School_holidays : taken from official belgium school holidays in Bruxelles.
 - If a bio label for a product is missing, we consider it as not bio (about 7% of the products have a missing bio label).
-
+- Peut etre ne pas compter comme une erreur le fait d'avoir forecast x unité de tel produit alors que le produit n'est pas en vente le lendemain. On suppose donc qu'on a acces a l'info de si le produit sera en vente le lendemain ou pas.
+- lags dans feature.py : build_feature (granularité PP x concept) ça prend les lags en lignes alors que build_city_feature (city x concept) ça prend les lags en jour fixes.
 
 ### Explication du code
 - src/assets/panel.py : contient les fonctions pour créer le panel de données sous la forme : pickup_point x date x level (category ou concept) x units. ça a été créé à partir des tables fact_sales, fact_availability, dim_product et dim_pickup_point. Les units = 0 doivent toujours être interprêtés comme une vente nule alors qu'il y avait des produits en stock car j'ai fait en sorte de retirer les lignes pour les jours où il n'y a pas de stock ou que le pickup point était fermé.  
 Étape 1 : Créer le panel (pickup_points, date, units_sold, is_open). is_open = False quand aucun des pickup points n'ont fait de vente. (Implication : si tout les pickup points sont fermés sauf 1, on considère quand même que tout les pickup points sont ouverts. C'est un heavy assumption mais on est obligé pour pas que le modele voit units_sold = 0 --> demande = 0).  
 Étape 2 : Créer le panel (pickup_point, date, level, units_sold). level = category ou concept.
-Étape 3 : Créer les features. D'abords celle dispo sur le panel (genre unit_lag_14). Puis on rajoute les features dispo dans dim_calendar (is_holiday, weekday etc...) et dans dim_product is_top.
-Étpae 4 : Split les data, 80% train, 20% test. Le test set sont les 20% dates les plus récentes pour l'instant.
+Étape 3 : Calculer la basline -> 
+Backtest results for pickup point x product concept
+shape: (4, 5)
+┌───────────┬──────────┬───────────┬──────┬───────────┐
+│ model     ┆ wape     ┆ bias_pct  ┆ mase ┆ n_origins │
+│ ---       ┆ ---      ┆ ---       ┆ ---  ┆ ---       │
+│ str       ┆ f64      ┆ f64       ┆ f64  ┆ u32       │
+╞═══════════╪══════════╪═══════════╪══════╪═══════════╡
+│ k_average ┆ 1.383005 ┆ 0.000227  ┆ NaN  ┆ 515       │
+│ ma4       ┆ 1.450494 ┆ 0.003853  ┆ NaN  ┆ 515       │
+│ naive     ┆ 1.488698 ┆ -0.000172 ┆ NaN  ┆ 515       │
+│ snaive    ┆ 1.55204  ┆ 0.001238  ┆ NaN  ┆ 515       │
+└───────────┴──────────┴───────────┴──────┴───────────┘
+1.38 à battre
+Backtest results for city x product concept
+shape: (4, 5)
+┌───────────┬──────────┬───────────┬──────┬───────────┐
+│ model     ┆ wape     ┆ bias_pct  ┆ mase ┆ n_origins │
+│ ---       ┆ ---      ┆ ---       ┆ ---  ┆ ---       │
+│ str       ┆ f64      ┆ f64       ┆ f64  ┆ u32       │
+╞═══════════╪══════════╪═══════════╪══════╪═══════════╡
+│ k_average ┆ 0.709783 ┆ -0.000473 ┆ NaN  ┆ 515       │
+│ ma4       ┆ 0.807051 ┆ -0.000672 ┆ NaN  ┆ 515       │
+│ naive     ┆ 0.763267 ┆ -0.000397 ┆ NaN  ┆ 515       │
+│ snaive    ┆ 0.935558 ┆ -0.000209 ┆ NaN  ┆ 515       │
+└───────────┴──────────┴───────────┴──────┴───────────┘
+0.709783 à battre
+
+Étape 4 : Créer les features. D'abords celle dispo sur le panel (genre unit_lag_14). Puis on rajoute les features dispo dans dim_calendar (is_holiday, weekday etc...) et dans dim_product is_top.
+Étape 5 : Split les data, 80% train, 20% test. Le test set sont les 20% dates les plus récentes pour l'instant.
+Étape 6 : Train et predict avec LightGBM.
+Étape 7 : Evaluer WAPE pour les différentes granularités. exemple :
+
+For the same day:
+
+| Pickup point | Concept | Actual | Predicted |
+|---|---|---:|---:|
+| A | Bread | 100 | 90 |
+| A | Milk | 0 | 10 |
+| B | Bread | 50 | 55 |
+| B | Milk | 0 | 0 |
+
+WAPE is calculated as:
+
+$$
+\operatorname{WAPE}
+=
+\frac{\sum_i |\text{actual}_i - \text{predicted}_i|}
+     {\sum_i |\text{actual}_i|}
+$$
+
+In the examples below, aggregation happens before calculating WAPE. The grouping also includes the date.
+
+- **PP x concept x date**: No aggregation.  
+  Total absolute error: $10 + 10 + 5 + 0 = 25$.  
+  WAPE: $25 / 150 \approx 16.7\%$.
+
+- **PP x date**: Sum concepts for each pickup point and date. A has actual `100` and predicted `100`; B has actual `50` and predicted `55`.  
+  WAPE: $5 / 150 \approx 3.3\%$.
+
+- **Concept x date**: Sum pickup points for each concept and date. Bread has actual `150` and predicted `145`; milk has actual `0` and predicted `10`.  
+  WAPE: $(5 + 10) / 150 = 10\%$.
+
+- **City x date**: Sum all pickup points and concepts for each date. The city total is actual `150` and predicted `155`.  
+  WAPE: $5 / 150 \approx 3.3\%$.
+
+
+  # Use of AI :
+  calendar.parquet
+  baselines
+  plot of feature importance
 
 
 

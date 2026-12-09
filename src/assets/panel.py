@@ -1,21 +1,30 @@
 import polars as pl
 from ..config import CLEAN_DATA
 
+FORECAST_DIR = CLEAN_DATA / "forecast"
+
 PRODUCT_CONCEPT = "product_concept"
 MAIN_CATEGORY = "main_category"
 
-def _on_sale(fact_availability, dim_product, level_col):
-    """(date, level) when at least one EAN of this level (level = main_category or product_concept) is on sale."""
-    return (fact_availability.filter(pl.col("on_sale")) # Only keep the lines where on_sale = True
-            .join(dim_product.select("ean_code", level_col), on="ean_code")
-            .select("date", level_col).unique())
-
-
+def _on_sale(fact_availability, fact_sales, dim_product, level_col):
+    """(date, level) when at least one EAN is in stock OR at least one sale happened at the level.
+    (We cannot simply use fact_availability because some EANs are not in fact_availability but are sold anyway and start_stock = 0 but sales still do happen)
+    """
+    lvl = dim_product.select("ean_code", level_col)
+    from_stock = (fact_availability.filter(pl.col("on_sale"))
+                  .join(lvl, on="ean_code").select("date", level_col))
+    from_sales = fact_sales.join(lvl, on="ean_code").select("date", level_col)
+    return pl.concat([from_stock, from_sales]).unique()
 
 def build_pp_day_panel(fact_sales: pl.DataFrame, dim_pp: pl.DataFrame) -> pl.DataFrame:
-    """One line per PP and per day it was active.
-    Columns : pickup_point, date, units, revenue, n_lines, is_open.
-    is_open = False when the whole city (= all pickup points) did not sell anything."""
+    """One line per PP and date in the sales period.
+    Columns: pickup_point, date, units, is_open.
+    is_open = False when no pickup point in the city sold anything that day.
+
+    Needed formats:
+    fact_sales = (date, pickup_point, units)
+    dim_pp = (pickup_point (int))
+    """
 
     # Create a complete calendar of days, with a column indicating whether pickup points were open or not (we need this to avoid training on days when pickup points are closed)
     start, end = fact_sales["date"].min(), fact_sales["date"].max()
@@ -24,18 +33,27 @@ def build_pp_day_panel(fact_sales: pl.DataFrame, dim_pp: pl.DataFrame) -> pl.Dat
     cal = (cal.join(city, on="date", how="left")
               .with_columns((pl.col("city_units").fill_null(0) > 0).alias("is_open")).drop("city_units")) # If city_units is null, is_open = False, else True.
 
-    # Create a line for each pickup point and each day they were active (between first_active_date and last_active_date) with a column is_open.
-    grid = (dim_pp.select("pickup_point", "first_active_date", "last_active_date")
-            .join(cal, how="cross") # Each pickup point x each date in calendar
-            .filter((pl.col("date") >= pl.col("first_active_date"))
-                    & (pl.col("last_active_date").is_null() | (pl.col("date") <= pl.col("last_active_date"))))  # Keep only the lines where the pickup point was indeed open
-            .drop("first_active_date", "last_active_date"))
+    # Compute the first sale date for each pickup point (because some PP opened later than others). PP stay open forever after their first sale.
+    first_sales = (
+        fact_sales
+        .filter(pl.col("units") > 0)
+        .group_by("pickup_point")
+        .agg(pl.col("date").min().alias("first_sale_date"))
+    )
 
-    sales = fact_sales.group_by("date", "pickup_point").agg(
-        pl.col("units").sum(), pl.col("revenue").sum(), pl.col("n_lines").sum())
+    # Create a grid of (pickup_point, date) for each pickup point and each date after its first sale date.
+    grid = (
+        dim_pp.select("pickup_point").unique()
+        .join(first_sales, on="pickup_point", how="inner")
+        .join(cal, how="cross")
+        .filter(pl.col("date") >= pl.col("first_sale_date"))
+        .drop("first_sale_date")
+    )
+
+    sales = fact_sales.group_by("date", "pickup_point").agg(pl.col("units").sum())
     
     return (grid.join(sales, on=["date", "pickup_point"], how="left")
-                .with_columns(pl.col("units", "revenue", "n_lines").fill_null(0)) # Debatable if we should add revenue & n_lines
+                .with_columns(pl.col("units").fill_null(0))
                 .sort("pickup_point", "date"))
 
 
@@ -43,10 +61,15 @@ def build_pp_level_panel(fact_sales, fact_availability, dim_product, pp_day, lev
     """pickup_point x level x date, for day when pickup_point is open AND level is on sale (city scale).
     level_col : "main_category" or "product_concept".
     A 0 in units means that the level was on sale but not sold on that day (in this pickup point).
+
+    Needed formats:
+    fact_sales = (date, pickup_point, ean_code, units)
+    fact_availability = (date, ean_code, on_sale)
+    dim_product = (ean_code, main_category, product_concept)
     """
 
     # Create a table of (date, level) when at least one EAN of this level is on sale (in any pickup point)
-    on_sale = _on_sale(fact_availability, dim_product, level_col)
+    on_sale = _on_sale(fact_availability, fact_sales, dim_product, level_col)
 
     # Create (pickup_point, date, level) only for date when the pickup point is open AND the level is on sale.
     grid = (pp_day.filter(pl.col("is_open")).select("pickup_point", "date")
@@ -68,8 +91,8 @@ def build_city_level_panel(fact_sales, fact_availability, dim_product, level_col
     # Keep only the days when at least one pickup point was open (i.e. at least one pickup point sold something)
     cal_open = fact_sales.group_by("date").agg(pl.col("units").sum().alias("c")).filter(pl.col("c") > 0).select("date")
 
-    # Create a table of (date, level) when at least one EAN of this level is on sale (in any pickup point)
-    grid = _on_sale(fact_availability, dim_product, level_col).join(cal_open, on="date")
+    # Create a table of (date, level) when, for a date, at least one EAN of this level is on sale (in any pickup point) or sold.
+    grid = _on_sale(fact_availability, fact_sales, dim_product, level_col).join(cal_open, on="date")
 
     # Create (date, level, units) (if units = 0, it is not shown yet)
     sales = (fact_sales.join(dim_product.select("ean_code", level_col), on="ean_code")
@@ -103,23 +126,41 @@ def build_pp_category_panel(fs, fa, prod, pp_day): return build_pp_level_panel(f
 def build_pp_concept_panel(fs, fa, prod, pp_day):  return build_pp_level_panel(fs, fa, prod, pp_day, "product_concept")
 
 
-if __name__ == "__main__":
-    fs, pp = pl.read_parquet(CLEAN_DATA / "fact_sales.parquet"), pl.read_parquet(CLEAN_DATA / "dim_pickup_point.parquet")
-    fa, prod = pl.read_parquet(CLEAN_DATA / "fact_availability.parquet"), pl.read_parquet(CLEAN_DATA / "dim_product.parquet")
+def build_forecast_panels(fs, pp, fa, prod):
+    fs = fs.filter(pl.col("date") <= fa["date"].max()) # We need to remove last date because fact_sales goes 1 day further than fact_availability so it creates inconsistences.
+    prod = prod.with_columns(pl.col("main_category").fill_null("Unknown")) # Some products have no main_category, we replace it by "Unknown" to avoid problems when grouping by main_category.
+
 
     panel = build_pp_day_panel(fs, pp)
     cat = build_pp_category_panel(fs, fa, prod, panel)
     con = build_pp_concept_panel(fs, fa, prod, panel)
     city_con = build_city_level_panel(fs, fa, prod, "product_concept")
     shares = allocation_shares(fs, prod, "product_concept")
+
+    return panel, cat, con, city_con, shares, fs, prod
+
+
+
+if __name__ == "__main__":
+    fs, pp = pl.read_parquet(FORECAST_DIR / "fact_sales.parquet"), pl.read_parquet(FORECAST_DIR / "dim_pickup_point.parquet")
+    fa, prod = pl.read_parquet(FORECAST_DIR / "fact_availability.parquet"), pl.read_parquet(FORECAST_DIR / "dim_product.parquet")
+
+    panel, cat, con, city_con, shares, fs, prod = build_forecast_panels(fs, pp, fa, prod)
     print("PP x jour:", panel.shape, "| PP x catégorie:", cat.shape, "| PP x concept:", con.shape, "| ville x concept:", city_con.shape)
     print("\nPP x concept (extrait) :"); print(con.filter(pl.col("product_concept") == "mozzarella").head(5))
     print("\nParts PP pour 'mozzarella' :"); print(shares.filter(pl.col("product_concept") == "mozzarella"))
 
     # Controls (useful in dagster or not ?)
     for p in (panel, cat, con):
-        assert p.drop("units", "revenue", "n_lines", strict=False).is_duplicated().sum() == 0
+        assert p.drop("units", strict=False).is_duplicated().sum() == 0
     assert panel["units"].sum() == fs["units"].sum()
+
+
+    print("fs:", fs["units"].sum())
+    print("con:", con["units"].sum())
+    print("cat:", cat["units"].sum())
+
+
     assert con["units"].sum() == fs["units"].sum() == cat["units"].sum(), "unités perdues (EAN vendu un jour où il est hors vente ?)"
     assert city_con["units"].sum() == fs["units"].sum()
     assert abs(shares.group_by("product_concept").agg(pl.col("pp_share").sum())["pp_share"] - 1).max() < 1e-9
