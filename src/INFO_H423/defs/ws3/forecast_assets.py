@@ -5,10 +5,17 @@ import pandas as pd
 import polars as pl
 
 from config import CLEAN_DATA, OUTPUT_DIR
+<<<<<<< HEAD
 from INFO_H423.src.ws3 import feature
 from INFO_H423.src.ws3 import panel
 from INFO_H423.src.ws3 import prepare
 from INFO_H423.src.ws3 import forecasting
+=======
+from INFO_H423.ws3 import feature
+from INFO_H423.ws3 import panel
+from INFO_H423.ws3 import prepare
+from INFO_H423.ws3 import forecasting
+>>>>>>> ac6086b2691612811088f176fa31198de4e3d587
 
 # Cleaned tables are considered external assets
 orders_final = dg.AssetSpec("customer_orders_final", group_name="cleaning")
@@ -316,4 +323,8 @@ def city_test_results(
     context.add_output_metadata(
         {"path": str(output_path), "rows": results.height}
     )
+<<<<<<< HEAD
     return results
+=======
+    return results
+>>>>>>> ac6086b2691612811088f176fa31198de4e3d587
