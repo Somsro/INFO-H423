@@ -32,7 +32,7 @@ users_df = (
     .agg([
         # RFM & tenure indicators
         (pl.lit(ref_date) - pl.col("order_datetime").max()).dt.total_days().clip(0).alias("recency_days"),
-        pl.col("order_id").n_unique().alias("frequency_orders"),
+        pl.col("order_id").n_unique().alias("total_orders"),
         pl.col("line_spend").sum().alias("monetary_total"),
         (pl.col("order_datetime").max() - pl.col("order_datetime").min()).dt.total_days().clip(0).alias("tenure_days"),
         
@@ -47,7 +47,7 @@ users_df = (
         pl.col("is_regular_client").max().alias("is_regular_flag"),
     ])
     .with_columns([
-        (pl.col("monetary_total") / pl.col("frequency_orders")).alias("avg_basket"),
+        (pl.col("monetary_total") / pl.col("total_orders")).alias("avg_basket"),
         pl.col("avg_shelf_life_days").fill_null(pl.col("avg_shelf_life_days").median()),
     ])
     .fill_nan(0.0)
@@ -58,11 +58,11 @@ print(f"Total number of unique customers: {users_df.height:,}")
 
 # 3. Feature selection, skewness correction (log1p), and Z-score standardization
 feature_cols = [
-    "recency_days", "frequency_orders", "monetary_total", "avg_basket",
+    "recency_days", "total_orders", "monetary_total", "avg_basket",
     "tenure_days", "avg_discount_rate", "avg_shelf_life_days",
     "dlc_ratio", "bio_ratio", "nb_pickup_points",
 ]
-skewed_cols = ["recency_days", "frequency_orders", "monetary_total", "avg_basket", "tenure_days"]
+skewed_cols = ["recency_days", "total_orders", "monetary_total", "avg_basket", "tenure_days"]
 
 X_df = users_df.select(feature_cols).with_columns([
     pl.col(c).clip(0).log1p() for c in skewed_cols
@@ -95,7 +95,7 @@ profile = (
         pl.len().alias("nb_clients"),
         (pl.len() / users_segmented.height * 100).round(1).alias("pct_clients"),
         pl.col("recency_days").mean().round(1).alias("recence_j"),
-        pl.col("frequency_orders").mean().round(1).alias("freq_cmd"),
+        pl.col("total_orders").mean().round(1).alias("freq_cmd"),
         pl.col("monetary_total").mean().round(1).alias("total_eur"),
         pl.col("avg_basket").mean().round(1).alias("panier_moy"),
         (pl.col("avg_discount_rate") * 100).mean().round(1).alias("remise_pct"),
