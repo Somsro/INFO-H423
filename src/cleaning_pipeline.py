@@ -2,26 +2,7 @@ import re
 import unicodedata
 from pathlib import Path
 import polars as pl
-
-DATA_DIR = Path("./data")
-OUT_DIR = Path("./output")
-OUT_DIR.mkdir(parents=True, exist_ok=True)
-
-PATHS = {
-    "references": DATA_DIR / "product_reference.parquet",
-    "orders": DATA_DIR / "customer_orders_2024-01_2026-08.parquet",
-    "snapshots": DATA_DIR / "product_snapshots_bruxelles_2024-01_2026-08.parquet",
-    "top": DATA_DIR / "product_top_bruxelles_2024-01_2026-08.parquet",
-}
-
-FILES = {
-    "references": OUT_DIR / "product_references_final.parquet",
-    "orders": OUT_DIR / "customer_orders_final.parquet",
-    "snapshots": OUT_DIR / "product_snapshots_final.parquet",
-    "top": OUT_DIR / "product_top_final.parquet",
-    "pickup_daily": OUT_DIR / "pickup_point_daily_final.parquet",
-}
-
+from config import PATHS, FILES
 
 # =====================================================================
 # STEP 1: SCHEMA & TYPE STANDARDIZATION
@@ -884,11 +865,11 @@ def run_cleaning() -> dict[str, pl.DataFrame]:
         )
     )
 
-    refs_out = OUT_DIR / "product_references_final.parquet"
-    orders_out = OUT_DIR / "customer_orders_final.parquet"
-    snaps_out = OUT_DIR / "product_snapshots_final.parquet"
-    top_out = OUT_DIR / "product_top_final.parquet"
-    pickup_out = OUT_DIR / "pickup_point_daily_final.parquet"
+    refs_out = FILES["references"]
+    orders_out = FILES["orders"]
+    snaps_out = FILES["snapshots"]
+    top_out = FILES["top"]
+    pickup_out = FILES["pickup_daily"]
 
     refs_clean.write_parquet(refs_out)
     orders_clean.write_parquet(orders_out)
