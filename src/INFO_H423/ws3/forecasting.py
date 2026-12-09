@@ -5,6 +5,7 @@ Note : The forecast will only be made for a horizon of 1. (We only predict the n
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from config import OUTPUT_DIR
 
 import polars as pl
 from lightgbm import LGBMRegressor
@@ -286,6 +287,31 @@ def predict_all(
     return test.select(*_series_cols(test), "date").with_columns(
         pl.Series("prediction", forecasts)
     )
+
+
+def build_test_results(
+    features: pl.DataFrame,
+    predictions: pl.DataFrame,
+) -> pl.DataFrame:
+    """Join test predictions with actual units using the series and date keys."""
+    keys = [*_series_cols(features), "date"]
+    actuals = (
+        features.filter(pl.col("units").is_not_null())
+        .select(*keys, pl.col("units").alias("actual"))
+    )
+    results = actuals.join(
+        predictions.select(*keys, pl.col("prediction").alias("predict")),
+        on=keys,
+        how="inner",
+        validate="1:1",
+    )
+    if results.height != predictions.height:
+        raise ValueError(
+            "Not every prediction has a matching actual value: "
+            f"{results.height} actuals for {predictions.height} predictions"
+        )
+    return results.sort(keys)
+
 
 def compute_wape(prediction: pl.DataFrame) -> float:
     """Compute the Weighted Absolute Percentage Error (WAPE) for a set of predictions."""

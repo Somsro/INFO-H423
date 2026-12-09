@@ -4,7 +4,7 @@ import dagster as dg
 import pandas as pd
 import polars as pl
 
-from config import CLEAN_DATA
+from config import CLEAN_DATA, OUTPUT_DIR
 from INFO_H423.ws3 import feature
 from INFO_H423.ws3 import panel
 from INFO_H423.ws3 import prepare
@@ -166,35 +166,52 @@ def pp_concept_units_conserved(
 
 """
 Build the feature tables used by the two models (PP and city scale)
+(The features tables are also saved as .parquet-
 """
+def _write_feature_output(
+    context: dg.AssetExecutionContext,
+    features: pl.DataFrame,
+    filename: str,
+) -> pl.DataFrame:
+    output_path = OUTPUT_DIR / "ws3" / filename
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    features.write_parquet(output_path)
+    context.add_output_metadata({"path": str(output_path), "rows": features.height})
+    return features
+
+
 @dg.asset(group_name="ws3_features")
 def pp_concept_features(
+    context: dg.AssetExecutionContext,
     pp_concept_panel: pl.DataFrame,
     load_calendar: pl.DataFrame,
     fact_availability: pl.DataFrame,
     forecast_dim_product: pl.DataFrame,
 ) -> pl.DataFrame:
-    return feature.build_feature(
+    features = feature.build_feature(
         pp_concept_panel,
         load_calendar,
         fact_availability=fact_availability,
         dim_product=forecast_dim_product,
     )
+    return _write_feature_output(context, features, "PPxConcept_features.parquet")
 
 
 @dg.asset(group_name="ws3_features")
 def city_concept_features(
+    context: dg.AssetExecutionContext,
     city_concept_panel: pl.DataFrame,
     load_calendar: pl.DataFrame,
     fact_availability: pl.DataFrame,
     forecast_dim_product: pl.DataFrame,
 ) -> pl.DataFrame:
-    return feature.build_city_features(
+    features = feature.build_city_features(
         city_concept_panel,
         load_calendar,
         fact_availability=fact_availability,
         dim_product=forecast_dim_product,
     )
+    return _write_feature_output(context, features, "city_features.parquet")
 
 """
 Prediction of the test set using the two models (PP and city scale)
@@ -262,3 +279,41 @@ def city_test_predictions(
         city_concept_features,
         forecast_cutoff,
     )
+
+
+@dg.asset(group_name="ws3_forecasting")
+def pp_test_results(
+    context: dg.AssetExecutionContext,
+    pp_concept_features: pl.DataFrame,
+    pp_test_predictions: pl.DataFrame,
+) -> pl.DataFrame:
+    results = forecasting.build_test_results(
+        pp_concept_features,
+        pp_test_predictions,
+    )
+    output_path = OUTPUT_DIR / "ws3" / "pp_test_results.parquet"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    results.write_parquet(output_path)
+    context.add_output_metadata(
+        {"path": str(output_path), "rows": results.height}
+    )
+    return results
+
+
+@dg.asset(group_name="ws3_forecasting")
+def city_test_results(
+    context: dg.AssetExecutionContext,
+    city_concept_features: pl.DataFrame,
+    city_test_predictions: pl.DataFrame,
+) -> pl.DataFrame:
+    results = forecasting.build_test_results(
+        city_concept_features,
+        city_test_predictions,
+    )
+    output_path = OUTPUT_DIR / "ws3" / "city_test_results.parquet"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    results.write_parquet(output_path)
+    context.add_output_metadata(
+        {"path": str(output_path), "rows": results.height}
+    )
+    return results
