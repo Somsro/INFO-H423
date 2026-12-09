@@ -1,0 +1,7 @@
+# Keep the dashboard private: only reachable from this computer, no usage statistics sent.
+[server]
+address = "localhost"
+headless = true
+
+[browser]
+gatherUsageStats = false
