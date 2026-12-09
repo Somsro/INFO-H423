@@ -28,6 +28,9 @@ FILES = {
 # =====================================================================
 
 def to_snake_case(col: str) -> str:
+    """
+    Convert a string to snake_case, removing special characters and extra spaces.
+    """
     cleaned = (
         col.strip()
         .lower()
@@ -39,6 +42,9 @@ def to_snake_case(col: str) -> str:
 
 
 def normalize_column_names(lf: pl.LazyFrame) -> pl.LazyFrame:
+    """
+    Normalize column names of a LazyFrame to snake_case, with specific corrections for known typos.
+    """
     rename_map = {}
     for col in lf.collect_schema().names():
         target = to_snake_case(col)
@@ -51,6 +57,9 @@ def normalize_column_names(lf: pl.LazyFrame) -> pl.LazyFrame:
 
 
 def parse_bool_expr(col_name: str, schema: pl.Schema) -> pl.Expr:
+    """
+    Parse a column as boolean, handling various representations of true/false values.
+    """
     dt = schema.get(col_name)
     if dt == pl.Boolean:
         return pl.col(col_name)
@@ -73,6 +82,9 @@ def parse_bool_expr(col_name: str, schema: pl.Schema) -> pl.Expr:
 
 
 def parse_flexible_date(col_name: str, schema: pl.Schema) -> pl.Expr:
+    """
+    Parse a column as date, handling various formats and representations.
+    """
     dt = schema.get(col_name)
     if dt == pl.Date:
         return pl.col(col_name)
@@ -95,6 +107,9 @@ def parse_flexible_date(col_name: str, schema: pl.Schema) -> pl.Expr:
 
 
 def parse_flexible_datetime(col_name: str, schema: pl.Schema) -> pl.Expr:
+    """
+    Parse a column as datetime, handling various formats and representations.
+    """
     dt = schema.get(col_name)
     if isinstance(dt, pl.Datetime):
         return (
@@ -116,6 +131,10 @@ def parse_flexible_datetime(col_name: str, schema: pl.Schema) -> pl.Expr:
 
 
 def standardize_references(lf: pl.LazyFrame) -> pl.LazyFrame:
+    """
+    Standardize the references DataFrame by normalizing column names, stripping whitespace, 
+    and parsing specific columns to appropriate types.
+    """
     lf = normalize_column_names(lf)
     schema = lf.collect_schema()
     text_cols = [c for c, dt in schema.items() if dt == pl.Utf8]
@@ -129,6 +148,10 @@ def standardize_references(lf: pl.LazyFrame) -> pl.LazyFrame:
 
 
 def standardize_orders(lf: pl.LazyFrame) -> pl.LazyFrame:
+    """
+    Standardize the orders DataFrame by normalizing column names, stripping whitespace,
+    and parsing specific columns to appropriate types.
+    """
     lf = normalize_column_names(lf)
     schema = lf.collect_schema()
     text_cols = [c for c, dt in schema.items() if dt == pl.Utf8]
@@ -151,6 +174,10 @@ def standardize_orders(lf: pl.LazyFrame) -> pl.LazyFrame:
 
 
 def standardize_snapshots(lf: pl.LazyFrame) -> pl.LazyFrame:
+    """
+    Standardize the snapshots DataFrame by normalizing column names, stripping whitespace,
+    and parsing specific columns to appropriate types.
+    """
     lf = normalize_column_names(lf)
     schema = lf.collect_schema()
     text_cols = [c for c, dt in schema.items() if dt == pl.Utf8]
@@ -179,6 +206,10 @@ def standardize_snapshots(lf: pl.LazyFrame) -> pl.LazyFrame:
 
 
 def profile_dataframe(name: str, df: pl.DataFrame) -> None:
+    """
+    Print a profile summary of the DataFrame, including row and column counts,
+    number of exact duplicates, and null counts for each column.
+    """
     row_count = df.height
     dup_count = row_count - df.unique().height
     print(f"\n--- Profile: {name.upper()} ---")
@@ -194,6 +225,9 @@ def profile_dataframe(name: str, df: pl.DataFrame) -> None:
 # =====================================================================
 
 def classify_ean_strict(ean_col: str) -> pl.Expr:
+    """
+    Classify EAN codes into categories based on their format and length.
+    """
     s = pl.col(ean_col)
     length = s.str.len_chars()
     return (
@@ -206,6 +240,10 @@ def classify_ean_strict(ean_col: str) -> pl.Expr:
 
 
 def build_canonical_reference_map(refs: pl.DataFrame) -> pl.DataFrame:
+    """
+    Build a canonical reference map from the references DataFrame, normalizing EAN codes
+    and handling zero-padding for shorter EANs.
+    """
     base = (
         refs.with_columns(
             pl.col("ean_code").cast(pl.Utf8).str.replace_all(r"\D", "").alias("ean_digits")
@@ -241,6 +279,10 @@ def build_canonical_reference_map(refs: pl.DataFrame) -> pl.DataFrame:
 
 
 def resolve_unmatched_order_eans(orders: pl.DataFrame, ref_map: pl.DataFrame) -> pl.DataFrame:
+    """
+    Attempt to repair unmatched EAN codes in the orders DataFrame by applying various transformation rules
+    and checking against the reference map. Returns a DataFrame of repaired EANs with the applied rule.
+    """
     known_eans = ref_map.select("ean_digits").unique()
     unmatched = (
         orders.join(known_eans, on="ean_digits", how="anti")
@@ -271,6 +313,9 @@ def resolve_unmatched_order_eans(orders: pl.DataFrame, ref_map: pl.DataFrame) ->
         )
 
     def has_word_overlap(name_col: str, concept_col: str) -> pl.Expr:
+        """
+        Check if there is any word overlap between the product name and the product concept.
+        """
         name_tokens = pl.col(name_col).str.to_lowercase().str.extract_all(r"[a-zàâäéèêëïîôöùûüç]{4,}")
         concept_tokens = (
             pl.col(concept_col)
@@ -310,6 +355,10 @@ def resolve_unmatched_order_eans(orders: pl.DataFrame, ref_map: pl.DataFrame) ->
 # =====================================================================
 
 def build_concept_mode_map(refs: pl.DataFrame, col_name: str, out_col: str) -> pl.DataFrame:
+    """
+    Build a mapping from product concepts to the most common value of a specified column,
+    which can be used for imputation of missing values in that column.
+    """
     return (
         refs.filter(pl.col("product_concept").is_not_null() & pl.col(col_name).is_not_null())
         .group_by(["product_concept", col_name])
@@ -321,6 +370,10 @@ def build_concept_mode_map(refs: pl.DataFrame, col_name: str, out_col: str) -> p
 
 
 def normalize_unit_expr(col_name: str) -> pl.Expr:
+    """
+    Normalize unit strings by stripping whitespace, converting to lowercase, and replacing
+    common variations with standardized abbreviations.
+    """
     u = pl.col(col_name).cast(pl.Utf8).str.strip_chars().str.to_lowercase()
     return u.replace({
         "gr": "g", "gram": "g", "grammes": "g", "grams": "g",
@@ -332,6 +385,10 @@ def normalize_unit_expr(col_name: str) -> pl.Expr:
 
 
 def enrich_references(refs: pl.DataFrame) -> pl.DataFrame:
+    """
+    Enrich the references DataFrame by normalizing units, imputing missing values for
+    each column based on the most common value per product concept.
+    """
     refs_norm = refs.with_columns(
         pl.when(pl.col("unit").is_not_null())
         .then(normalize_unit_expr("unit"))
@@ -376,6 +433,9 @@ def enrich_references(refs: pl.DataFrame) -> pl.DataFrame:
 # =====================================================================
 
 def _fold_name_str(val: str | None) -> str | None:
+    """
+    Normalize a product name string by removing accents, converting to lowercase, and replacing special characters.
+    """
     if val is None:
         return None
     ascii_str = "".join(
@@ -388,6 +448,9 @@ def _fold_name_str(val: str | None) -> str | None:
 
 
 def build_folded_name_lookup(df: pl.DataFrame, col_name: str = "product_name") -> pl.DataFrame:
+    """
+    Build a lookup DataFrame that maps distinct product names to their normalized (folded) versions.
+    """
     distinct_raw = df.select(pl.col(col_name)).drop_nulls().unique()
     raw_vals = distinct_raw[col_name].to_list()
     folded_vals = [_fold_name_str(v) for v in raw_vals]
@@ -398,6 +461,10 @@ def build_folded_name_lookup(df: pl.DataFrame, col_name: str = "product_name") -
 
 
 def compute_name_conflict_map(orders: pl.DataFrame) -> pl.DataFrame:
+    """
+    Compute a mapping of EAN codes to a boolean flag indicating whether there are conflicting product names
+    associated with the same EAN code, based on normalized product names and token overlap.
+    """
     name_lookup = build_folded_name_lookup(orders, "product_name")
     valid_names = (
         orders.select("ean_code_clean", "product_name")
@@ -443,6 +510,10 @@ def compute_name_conflict_map(orders: pl.DataFrame) -> pl.DataFrame:
 
 
 def build_clean_top_table(top_raw: pl.DataFrame, ean_lookup: pl.DataFrame) -> pl.DataFrame:
+    """
+    Build a cleaned top product table by normalizing EAN codes, joining with the reference map,
+    and aggregating to ensure unique (snapshot_date, ean_code_clean) pairs with top product flags.
+    """
     ean_map_unique = ean_lookup.select("ean_digits", "ean_code_clean").unique(subset=["ean_digits"])
     return (
         top_raw.with_columns(
@@ -463,6 +534,10 @@ def build_clean_top_table(top_raw: pl.DataFrame, ean_lookup: pl.DataFrame) -> pl
 
 
 def build_pickup_point_daily(orders_clean: pl.DataFrame) -> pl.DataFrame:
+    """
+    Build a daily summary of pickup points from the cleaned orders DataFrame, aggregating key metrics
+    such as total revenue, total quantity, and average discount rate.
+    """
     return (
         orders_clean.with_columns(
             (pl.col("quantity") * pl.col("new_price")).alias("_line_revenue"),
@@ -490,6 +565,10 @@ def build_pickup_point_daily(orders_clean: pl.DataFrame) -> pl.DataFrame:
 
 
 def run_cleaning() -> dict[str, pl.DataFrame]:
+    """
+    Run the full data cleaning pipeline, including standardization, EAN normalization, reference enrichment,
+    and building the final cleaned DataFrames for references, orders, snapshots, top products, and pickup points.
+    """
     print("================ STEP 1: STANDARDIZE & PROFILE ================")
     refs_raw = standardize_references(pl.scan_parquet(PATHS["references"])).collect()
     orders_raw = standardize_orders(pl.scan_parquet(PATHS["orders"])).collect()
@@ -838,6 +917,9 @@ def run_cleaning() -> dict[str, pl.DataFrame]:
 # =====================================================================
 
 def check_file_presence_and_shape(dfs: dict[str, pl.DataFrame]) -> None:
+    """
+    Check that all expected files are present and report their shapes (number of rows and columns).
+    """
     print("\n================ CHECK 1: FILE PRESENCE & SHAPES ================")
     for name, df in dfs.items():
         path = FILES[name]
@@ -845,6 +927,9 @@ def check_file_presence_and_shape(dfs: dict[str, pl.DataFrame]) -> None:
 
 
 def check_keys_and_joins(dfs: dict[str, pl.DataFrame]) -> None:
+    """
+    Check for key uniqueness, overlaps, and join consistency between the cleaned DataFrames.
+    """
     print("\n================ CHECK 2: KEY UNIQUENESS & OVERLAPS ================")
     refs = dfs["references"]
     orders = dfs["orders"]
@@ -891,6 +976,10 @@ def check_keys_and_joins(dfs: dict[str, pl.DataFrame]) -> None:
 
 
 def check_workstream_readiness(dfs: dict[str, pl.DataFrame]) -> None:
+    """
+    Check the readiness of the workstream by reporting key metrics, data quality issues, and summary statistics
+    for orders, snapshots, and pickup points.
+    """
     print("\n================ CHECK 3: WORKSTREAM READINESS CHECKS ================")
     orders = dfs["orders"]
     snaps = dfs["snapshots"]
@@ -954,6 +1043,9 @@ def check_workstream_readiness(dfs: dict[str, pl.DataFrame]) -> None:
 
 
 def _verdict(max_pct: float) -> str:
+    """
+    Determine the verdict based on the maximum percentage of rows, quantity, or revenue affected by uncertainties.
+    """
     if max_pct < 0.5:
         return "NEGLIGIBLE (<0.5%)"
     if max_pct < 5.0:
@@ -962,6 +1054,11 @@ def _verdict(max_pct: float) -> str:
 
 
 def check_uncertainty_statistical_impact(dfs: dict[str, pl.DataFrame]) -> None:
+    """
+    Check the statistical impact of uncertainties on the data.
+    This includes analyzing the proportion of rows, quantities, revenues, and baskets affected by various data quality issues
+    in the orders and snapshots datasets, and providing a verdict on their significance.
+    """
     print("\n================ CHECK 4: STATISTICAL IMPACT OF UNCERTAINTIES ================")
     refs = dfs["references"]
     orders = dfs["orders"].with_columns(
@@ -1077,6 +1174,10 @@ def check_uncertainty_statistical_impact(dfs: dict[str, pl.DataFrame]) -> None:
 
 
 def run_checks(dfs: dict[str, pl.DataFrame] | None = None) -> None:
+    """
+    Run all verification checks on the cleaned DataFrames, including file presence, key uniqueness, workstream readiness,
+    and statistical impact of uncertainties. If no DataFrames are provided, it will attempt to read them from the cleaned Parquet files.
+    """
     if dfs is None:
         missing = [p for p in FILES.values() if not p.exists()]
         if missing:
