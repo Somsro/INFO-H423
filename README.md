@@ -915,5 +915,5 @@ Rules are mined on orders before 2026-03-01 and re-measured on later orders. A r
 - streamlit dashboard implementations
 - ws6_rescue_pairings, ws6_daily_stock
 - several support functions
-- readme
+- various sections of the readme
 
