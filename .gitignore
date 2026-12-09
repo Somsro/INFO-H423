@@ -28,3 +28,5 @@ src/__pycache__
 output/
 
 src/assets/__pycache__
+
+requirements.txt
