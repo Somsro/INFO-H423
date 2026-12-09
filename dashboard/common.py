@@ -10,13 +10,17 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_OUTPUT = PROJECT_ROOT / "data" / "output"   # workstream results (Dagster assets)
 CLEAN_OUTPUT = PROJECT_ROOT / "output"           # cleaning pipeline results
 
-# One entry per file shown in the dashboard. Add your workstream's files here.
+WS5_DIR = PROJECT_ROOT / "data" / "output" / "ws5"
+
 FILES = {
     "WS6 - companions": DATA_OUTPUT / "ws6" / "ws6_companions_tagged.parquet",
     "WS6 - rules": DATA_OUTPUT / "ws6" / "ws6_rules.parquet",
     "WS6 - rescue pairings": DATA_OUTPUT / "ws6" / "ws6_rescue_pairings.parquet",
     # "WS3 - forecast": DATA_OUTPUT / "ws3_forecast.parquet",
     # "WS5 - customer segments": DATA_OUTPUT / "ws5_segments.parquet",
+    "WS5 - segments": WS5_DIR / "user_segments.parquet",
+    "WS5 - churn": WS5_DIR / "churn_predictions.parquet",
+    "WS5 - next purchase": WS5_DIR / "next_purchase_predictions.parquet",
 }
 
 
