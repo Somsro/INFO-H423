@@ -4,7 +4,10 @@ import polars as pl
 from sklearn.preprocessing import StandardScaler
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
-from config import CLEAN_DATA
+from config import CLEAN_DATA, OUTPUT_DIR
+
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT_DIR = OUTPUT_DIR / "ws5"
 
 # 1. Load enriched orders and standardize date types
 orders = pl.read_parquet(f"{CLEAN_DATA}/ws5/orders_enriched.parquet").with_columns([
@@ -95,12 +98,12 @@ profile = (
     .agg([
         pl.len().alias("nb_clients"),
         (pl.len() / users_segmented.height * 100).round(1).alias("pct_clients"),
-        pl.col("recency_days").mean().round(1).alias("recence_j"),
-        pl.col("total_orders").mean().round(1).alias("freq_cmd"),
+        pl.col("recency_days").mean().round(1).alias("recency_days"),
+        pl.col("total_orders").mean().round(1).alias("total_orders"),
         pl.col("monetary_total").mean().round(1).alias("total_eur"),
-        pl.col("avg_basket").mean().round(1).alias("panier_moy"),
-        (pl.col("avg_discount_rate") * 100).mean().round(1).alias("remise_pct"),
-        pl.col("avg_shelf_life_days").mean().round(1).alias("dlc_jours"),
+        pl.col("avg_basket").mean().round(1).alias("avg_basket"),
+        (pl.col("avg_discount_rate") * 100).mean().round(1).alias("avg_discount_pct"),
+        pl.col("avg_shelf_life_days").mean().round(1).alias("dlc_days"),
         (pl.col("bio_ratio") * 100).mean().round(1).alias("bio_pct"),
         (pl.col("is_regular_flag") * 100).mean().round(1).alias("pct_regular_app"),
     ])
@@ -111,5 +114,5 @@ with pl.Config(tbl_cols=-1, tbl_width_chars=160):
     print("\n--- Customer segments profile ---")
     print(profile)
 
-Path(CLEAN_DATA).mkdir(parents=True, exist_ok=True)
-users_segmented.write_parquet(f"{CLEAN_DATA}/ws5/user_segments.parquet")
+Path(OUTPUT_DIR).mkdir(parents=True, exist_ok=True)
+users_segmented.write_parquet(f"{OUTPUT_DIR}/user_segments.parquet")

@@ -106,7 +106,7 @@ def build_customer_features(df_orders: pl.DataFrame, cutoff_date) -> pl.DataFram
 # ==============================================================================
 # 2. OUTPUT 1: CUSTOMER SEGMENTS (K-MEANS CLUSTERING)
 # ==============================================================================
-seg_path = INPUT_DIR / "user_segments.parquet"
+seg_path = OUTPUT_DIR / "user_segments.parquet"
 X_full_users = build_customer_features(orders, max_date)
 
 if seg_path.exists():
