@@ -18,7 +18,7 @@ Then, activate the virtual environment:
 
 | OS | Command |
 | --- | --- |
-| MacOS | ```source .venv/bin/activate``` |
+| MacOS/Linux/WSL | ```source .venv/bin/activate``` |
 | Windows | ```.venv\Scripts\activate``` |
 
 **Option 2: pip**
@@ -49,7 +49,7 @@ Place the data in folder root/data/raw then run:
 python src/cleaning_pipeline.py
 ```
 
-This saves the cleaned data into src/data/processed, these files are mandatory for th dagster pipeline.
+This saves the cleaned data into data/processed, these files are mandatory for th dagster pipeline.
 
 ### Running Dagster
 
@@ -61,13 +61,17 @@ dg dev
 
 Open http://localhost:3000 in your browser to see the project.
 
-## Learn more
 
-To learn more about this template and Dagster in general:
+### Running the dashboard
 
-- [Dagster Documentation](https://docs.dagster.io/)
-- [Dagster University](https://courses.dagster.io/)
-- [Dagster Slack Community](https://dagster.io/slack) 
+The dashboard reads the files produced by the Dagster pipeline (`data/output/`), so run the pipeline first. Then, in a second terminal:
+
+```bash
+uv run streamlit run dashboard/Home.py
+```
+
+Open http://localhost:8501. The Home page shows which result files are available and when they were last updated. The dashboard runs locally only (see `.streamlit/config.toml`); do not deploy it to a public host, since it displays confidential data.
+ 
 
 # Data Cleaning & Validation Pipeline (`cleaning_pipeline.py`)
 
@@ -509,9 +513,9 @@ Workstream 5 transforms cleaned order lines and product catalog metadata into ac
 FILES["orders"] + FILES["references"]
                  │
                  ▼
-      [ws5_orders_enriched] ──► data/clean/ws5/orders_enriched.parquet
+      [ws5_orders_enriched] ──► data/processed/ws5/orders_enriched.parquet
                  │
-                 ├──► [ws5_user_segments] ──► output/ws5/user_segments.parquet
+                 ├──► [ws5_user_segments] ──► data/output/ws5/user_segments.parquet
                  │             │
                  │             ├──► [ws5_churn_predictions] ─────────► output/ws5/churn_predictions.parquet
                  │             └──► [ws5_next_purchase_predictions] ─► output/ws5/next_purchase_predictions.parquet
@@ -796,5 +800,7 @@ Here is a summary of the results:
 - calendar.parquet
 - baselines
 - plots
-
+- streamlit dashboard implementations
+- ws6_rescue_pairings, ws6_daily_stock
+- several support functions
 

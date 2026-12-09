@@ -11,13 +11,16 @@ DATA_OUTPUT = PROJECT_ROOT / "data" / "output"   # workstream results (Dagster a
 CLEAN_OUTPUT = PROJECT_ROOT / "output"           # cleaning pipeline results
 
 WS5_DIR = PROJECT_ROOT / "data" / "output" / "ws5"
+WS3_DIR = PROJECT_ROOT / "data" / "output" / "ws3"
+WS6_DIR = PROJECT_ROOT / "data" / "output" / "ws6"
 
 FILES = {
+    "WS3 - city results": WS3_DIR / "city_test_results.parquet",
+    "WS3 - pickup point results": WS3_DIR / "pp_test_results.parquet",
+    "WS3 - hot deal effect": WS3_DIR / "is_top_effect.parquet",
     "WS6 - companions": DATA_OUTPUT / "ws6" / "ws6_companions_tagged.parquet",
     "WS6 - rules": DATA_OUTPUT / "ws6" / "ws6_rules.parquet",
     "WS6 - rescue pairings": DATA_OUTPUT / "ws6" / "ws6_rescue_pairings.parquet",
-    # "WS3 - forecast": DATA_OUTPUT / "ws3_forecast.parquet",
-    # "WS5 - customer segments": DATA_OUTPUT / "ws5_segments.parquet",
     "WS5 - segments": WS5_DIR / "user_segments.parquet",
     "WS5 - churn": WS5_DIR / "churn_predictions.parquet",
     "WS5 - next purchase": WS5_DIR / "next_purchase_predictions.parquet",
