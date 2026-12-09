@@ -1,5 +1,7 @@
 # INFO_H423
 
+https://github.com/Somsro/INFO-H423
+
 ## Getting started
 
 ### Installing dependencies
@@ -485,6 +487,138 @@ Reused/PLU/ambiguous EAN           |  18.12% |     14.20% |       2.97% | MATERI
   - unit_quantity_imputed   : catalog=23.32% | order_rows=12.21% | order_qty=11.50% -> MATERIAL (>=5% - handle explicitly)
 ```
 
+
+# Workstream 5: Customer Intelligence (Segmentation, Churn & Next-Purchase)
+
+**Project:** INFO-H423 — Happy Hours Market
+
+**Pipeline Module:** `src/INFO_H423/defs/ws5/assets.py`
+
+
+## 1. Overview
+
+Workstream 5 transforms cleaned order lines and product catalog metadata into actionable customer intelligence. It is orchestrated as a 4-asset **Dagster** pipeline that outputs Parquet deliverables:
+
+1. **Order Enrichment (`ws5_orders_enriched`)**: Joins order lines with deduplicated EAN product references and computes line-level anti-waste indicators.
+
+2. **Customer Segmentation (`ws5_user_segments`)**: Segments customers into $k = 6$ behavioral personas using K-Means.
+
+3. **Churn Prediction (`ws5_churn_predictions`)**: Evaluates rolling 45-day churn models using cadence-drift features (`delay_zscore`), tunes the F1-optimal probability threshold, and scores active users.
+
+4. **Next-Purchase Prediction (`ws5_next_purchase_predictions`)**: Runs a dual-engine recommender combining a Sequential Random Forest (macro-categories) and a Time-Decayed TF-IDF User-kNN (active product concepts).
+
+## 2. Pipeline Architecture & Outputs
+
+```
+FILES["orders"] + FILES["references"]
+                 │
+                 ▼
+      [ws5_orders_enriched] ──► data/clean/ws5/orders_enriched.parquet
+                 │
+                 ├──► [ws5_user_segments] ──► output/ws5/user_segments.parquet
+                 │             │
+                 │             ├──► [ws5_churn_predictions] ─────────► output/ws5/churn_predictions.parquet
+                 │             └──► [ws5_next_purchase_predictions] ─► output/ws5/next_purchase_predictions.parquet
+
+```
+
+### Generated Deliverables
+
+| Asset Name | Output Path | Granularity | Key Output Columns | 
+| ----- | ----- | ----- | ----- | 
+| `ws5_orders_enriched` | `clean/ws5/orders_enriched.parquet` | 1 row / order line | `main_category`, `product_concept`, `bio`, `line_spend`, `discount_rate`, `shelf_life_days` | 
+| `ws5_user_segments` | `output/ws5/user_segments.parquet` | 1 row / `user_id` | `cluster` ($0 \dots 5$), RFM metrics, anti-waste ratios, `primary_pickup_point`, `is_regular_flag` | 
+| `ws5_churn_predictions` | `output/ws5/churn_predictions.parquet` | 1 row / `user_id` | `churn_probability`, `predicted_churn`, `churn_risk_tier`, `delay_zscore`, `avg_days_between_orders` | 
+| `ws5_next_purchase_predictions` | `output/ws5/next_purchase_predictions.parquet` | 1 row / `user_id` | `top1_next_category`, `top3_next_categories`, `top1_next_concept`, `top3_next_concepts` | 
+
+## 3. Methodology & Feature Engineering
+
+### A. Order Enrichment (`ws5_orders_enriched`)
+
+* **EAN Left Join**: Deduplicates the reference catalog on `ean_code_clean` and performs a left join with orders.
+
+* **Line-Level Anti-Waste Features**:
+
+  * `line_spend`: $\text{new\_price} \times \text{quantity}$
+
+  * `discount_rate`: $\text{clip}\left(\frac{\text{old\_price} - \text{new\_price}}{\text{old\_price}}, 0, 1\right)$
+
+  * `shelf_life_days`: Remaining shelf life at pickup ($\text{expiry\_date} - \text{pick\_up\_date}$)
+
+  * `is_dlc` & `is_bio`: Binary indicators for short-date DLC products and Bio items.
+
+### B. Customer Segmentation (`ws5_user_segments`)
+
+* **Features (10 per customer)**:
+
+  * *RFM & Tenure (5)*: `recency_days`, `total_orders`, `monetary_total`, `avg_basket`, `tenure_days`
+
+  * *Anti-Waste & Product Habits (4)*: `avg_discount_rate`, `avg_shelf_life_days`, `dlc_ratio`, `bio_ratio`
+
+  * *Logistics Footprint (1)*: `nb_pickup_points`
+
+* **Preprocessing**: Applies $\log(1 + x)$ (`log1p`) to the 5 RFM/tenure features (preserving zeros for single-order customers), followed by Z-score standardization (`StandardScaler`).
+
+* **Model & Validation**: `K-Means` ($k = 6$, `n_init=20`), selected across $k \in \{2 \dots 7\}$ via the Inertia (SSE) elbow and Silhouette score. The app's `is_regular_client` flag is intentionally excluded from training and used after as an external check (`pct_regular_app`).
+
+### Customer Personas & Cluster Profiles (`k = 6`)
+
+The K-Means segmentation (`1,000` users total) splits the customer base into **4 highly loyal active cores** (`90%+` validated as regular app users by the external audit column `pct_regular_app`) and **2 lapsed/one-off trial segments** (`0.0%` regular app users):
+
+| Cluster | Persona Name | Share (`n`) | Recency | Avg Orders | Total Spend | Avg Basket | Avg Discount | Avg Shelf Life | Bio Share | Regular App Audit | Behavioral Interpretation |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **3** | **Frequent Big Basket** | **34.9%** (`349`) | **14.3 d** | 156.3 | **€4,067.7** | **€29.3** | 42.0% | 50.5 d | 9.7% | **90.8%** | Highest revenue contributors; very recent, frequent, large baskets. |
+| **5** | **Frequent Small Basket** | **35.9%** (`359`) | 44.3 d | 163.5 | €2,236.8 | €15.2 | **44.7%** | 24.5 d | 7.4% | **93.0%** | Largest segment; high order count with smaller baskets, short shelf-life items, and highest discount sensitivity. |
+| **0** | **Bio Buyers** | **9.0%** (`90`) | 16.5 d | 169.0 | €3,329.4 | €22.1 | 42.1% | 40.1 d | **39.9%** | **91.1%** | Highly active regulars with a preference for (`bio`) products (`4x` higher than other clusters). |
+| **4** | **Highest Fequency Clients** | **7.1%** (`71`) | 27.6 d | **174.0** | €3,026.3 | €18.6 | 43.6% | 36.6 d | 11.3% | **94.4%** | Highest average order frequency and highest external regular client rate (`94.4%`). |
+| **1** | **Short DLC Trialists** | **9.0%** (`90`) | 309.7 d | 2.3 | €52.9 | €23.3 | **45.1%** | **22.6 d** | 8.5% | **0.0%** | Early trialists who bought high discount, short shelf-life items some times. |
+| **2** | **Long Shelf Life Buyers** | **4.1%** (`41`) | 215.4 d | 3.4 | €100.9 | **€32.0** | 39.9% | **126.6 d** | 8.9% | **0.0%** | Occasional large basket buyers focused on long shelf-life products (`126.6 d`). |
+
+> **External Audit Validation:** Although `is_regular_client` was deliberately excluded from clustering features to prevent label leakage, it cleanly separates active loyal segments (`90.8%–94.4%`) from churned trial segments (`0.0%`).
+
+### C. 45-Day Churn Prediction (`ws5_churn_predictions`)
+
+* **Features (17 total)**: Adds 7 dynamic cadence and momentum features to the customer profile:
+
+  * *Short-Term Momentum*: `orders_last_30d`, `orders_last_60d`, `recent_activity_ratio`
+
+  * *Personal Cadence & Drift*: `avg_days_between_orders`, `std_days_between_orders`, `relative_delay`, and:
+    
+
+    $$
+    \text{delay\_zscore} = \frac{\text{recency\_days} - \text{avg\_days\_between\_orders}}{\text{std\_days\_between\_orders}}
+    $$
+
+    
+    *(Negative values indicate a customer ahead of their usual buying cycle, positive values measure delay in standard deviations.)*
+
+* **Leak-Free Rolling Snapshot Protocol**:
+
+  * Generates **6 historical snapshots** spaced 45 days apart. At each cutoff $t_k$, features are computed strictly from orders $\le t_k$ for active users ($\text{recency\_days} \le 90$), and the binary target observes whether zero orders occur in $(t_k, t_k + 45\text{ days}]$.
+
+  * Evaluated via 5-fold **`StratifiedGroupKFold` grouped by `user_id`** so no customer appears in both Train and Test folds.
+
+* **Model Selection & Threshold Tuning**: Compares `Decision Tree`, `Logistic Regression (L2 with arcsinh)`, `Random Forest`, and **`HistGradientBoosting`**. The winning model's probability threshold is tuned on Out-Of-Fold predictions to maximize **F1-score**, classifying users into `Low`, `Medium`, and `High` ($\ge 0.60$) risk tiers.
+
+### D.Next-Purchase Prediction (`ws5_next_purchase_predictions`)
+
+Evaluated on a strict temporal holdout split ($T_0 = \text{max\_date} - 45\text{ days}$) against first future baskets:
+
+1. **Macro-Category (`Sequential Random Forest`)**:
+
+   * Trained on mature customers ($\text{cum\_orders} \ge 3$) using calendar context (`order_weekday`, `order_month`, `days_since_prev_order`), cumulative category spend shares (`cat_*`), and **short-term 3-basket momentum** (`recent3_cat_*`).
+
+   * Achieves **\~73.5% Top-3 Category Accuracy**, outperforming the `GaussianNB` baseline.
+
+2. **Product Concept (`Time-Decayed Repeat + IDF User-kNN`)**:
+
+   * Builds a sparse user-concept affinity matrix with **30-day exponential half-life decay** weighted by $1 + \ln(1 + \text{qty})$.
+
+   * Combines personal repeat affinity ($\alpha = 0.85$) with TF-IDF cosine collaborative filtering ($k = 30$ mature neighbors, co-purchase shrinkage $\beta = 3.0$) and applies a **30-day active catalog mask** to filter out discontinued items.
+
+   * Achieves **\~64.2% Concept Hit Rate @3**.
+
+
 # Note idée Robin
 ### Daily sailes forecasting :
 - utiliser le fait de rajouter is_top parameter dans les features pour voir si ca améliore les résultats. (jointure (EAN, date) entre product_top et pickup_point_order).
@@ -635,3 +769,6 @@ shape: (1, 6)
 │ 1            ┆ abats de boeuf  ┆ 2026-04-28 ┆ 0.138619             ┆ 1.104499             ┆ 0.96588              │
 │              ┆ crus            ┆            ┆                      ┆                      ┆                      │
 └──────────────┴─────────────────┴────────────┴──────────────────────┴──────────────────────┴──────────────────────┘
+
+
+
