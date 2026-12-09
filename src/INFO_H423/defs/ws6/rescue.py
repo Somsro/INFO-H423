@@ -3,14 +3,15 @@
 import re
 import unicodedata
 from datetime import timedelta
+from src.config import FILES
 
 import dagster as dg
 import pandas as pd
 import polars as pl
 
-from .assets import GROUP, OUTPUT, PROJECT_ROOT
+from .assets import GROUP, OUTPUT
 
-SNAPSHOTS_CLEAN = PROJECT_ROOT / "output" / "product_snapshots_final.parquet"
+SNAPSHOTS_CLEAN = FILES["snapshots"]
 
 # --- Settings ---------------------------------------------------------------
 RESCUE_LAST_DAYS = 30      # build pairings for the last N snapshot days (dashboard date picker)
