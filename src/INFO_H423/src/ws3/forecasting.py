@@ -5,7 +5,6 @@ Note : The forecast will only be made for a horizon of 1. (We only predict the n
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from config import OUTPUT_DIR
 
 import polars as pl
 from lightgbm import LGBMRegressor
