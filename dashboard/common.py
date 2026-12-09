@@ -17,6 +17,10 @@ FILES = {
     "WS6 - rescue pairings": DATA_OUTPUT / "ws6" / "ws6_rescue_pairings.parquet",
     # "WS3 - forecast": DATA_OUTPUT / "ws3_forecast.parquet",
     # "WS5 - customer segments": DATA_OUTPUT / "ws5_segments.parquet",
+    "WS5 - customer segments": DATA_OUTPUT / "ws5" / "user_segments.parquet",
+    "WS5 - churn indicators": DATA_OUTPUT / "ws5" / "churn_predictions.parquet",
+    "WS5 - next purchase": DATA_OUTPUT / "ws5" / "next_purchase_predictions.parquet",
+    "WS5 - orders enriched": CLEAN_OUTPUT / "ws5" / "orders_enriched.parquet",
 }
 
 

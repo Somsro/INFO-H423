@@ -1,6 +1,9 @@
+"""WS5 - Customer segmentation, churn indicators, and dual-engine next-purchase predictions."""
+
 from datetime import timedelta
 from pathlib import Path
-import sys
+from src.config import CLEAN_DATA, FILES, OUTPUT_DIR
+
 import dagster as dg
 import numpy as np
 import polars as pl
@@ -15,23 +18,28 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler, normalize
 from sklearn.tree import DecisionTreeClassifier
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+# --- Paths -------------------------------------------------------------------
+ORDERS_RAW = FILES["orders"]
+REFS_RAW = FILES["references"]
 
-SRC_DIR = Path(__file__).resolve().parent
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
+CLEAN_WS5 = Path(CLEAN_DATA) / "ws5"
+CLEAN_WS5.mkdir(parents=True, exist_ok=True)
+ENRICHED_PATH = CLEAN_WS5 / "orders_enriched.parquet"
 
-from config import CLEAN_DATA, FILES, OUTPUT_DIR
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT = OUTPUT_DIR / "ws5"
+OUTPUT.mkdir(parents=True, exist_ok=True)
 
-WS5_CLEAN_DIR = Path(CLEAN_DATA) / "ws5"
-WS5_OUT_DIR = Path(OUTPUT_DIR) / "ws5"
+SEGMENTS_PATH = OUTPUT / "user_segments.parquet"
+CHURN_PATH = OUTPUT / "churn_predictions.parquet"
+NEXT_PURCHASE_PATH = OUTPUT / "next_purchase_predictions.parquet"
 
-ENRICHED_PATH = WS5_CLEAN_DIR / "orders_enriched.parquet"
-SEGMENTS_PATH = WS5_OUT_DIR / "user_segments.parquet"
-CHURN_PATH = WS5_OUT_DIR / "churn_predictions.parquet"
-NEXT_PURCHASE_PATH = WS5_OUT_DIR / "next_purchase_predictions.parquet"
+# --- Settings ----------------------------------------------------------------
+GROUP = "ws5"
+K_OPTIMAL = 6
+CHURN_WINDOW_DAYS = 45
+ACTIVE_RECENCY_DAYS = 90
+HALF_LIFE_DAYS = 30.0
 
 ORDERS_COLS = [
     "user_id", "order_id", "order_datetime", "ean_code_clean",
@@ -42,6 +50,7 @@ ORDERS_COLS = [
 REF_COLS = ["ean_code_clean", "main_category", "product_concept", "bio"]
 
 
+# --- Helpers -----------------------------------------------------------------
 def _load_standardized_orders(enriched_path: Path) -> pl.DataFrame:
     """Load enriched orders and compute line-level spend, discount, shelf life, DLC, and bio indicators."""
     return pl.read_parquet(enriched_path).with_columns([
@@ -61,7 +70,7 @@ def _load_standardized_orders(enriched_path: Path) -> pl.DataFrame:
 
 
 def _build_churn_features(df_orders: pl.DataFrame, cutoff_date) -> pl.DataFrame:
-    """Compute RFM, cadence regularity, recent momentum, and anti-waste features up to cutoff_date."""
+    """Compute RFM, cadence regularity, recent momentum, and waste-reduction features up to cutoff_date."""
     hist = df_orders.filter(pl.col("order_datetime") <= cutoff_date)
 
     inter_order_stats = (
@@ -120,7 +129,7 @@ def _build_churn_features(df_orders: pl.DataFrame, cutoff_date) -> pl.DataFrame:
 def _build_knn_interaction_index(
     df_orders: pl.DataFrame,
     ref_cutoff,
-    half_life_days: float = 30.0,
+    half_life_days: float = HALF_LIFE_DAYS,
     active_catalog_days: int = 30,
     min_neighbor_orders: int = 3,
 ):
@@ -292,15 +301,12 @@ def _recommend_topk_knn(
     return top_concepts_all, top_scores_all
 
 
-# ==============================================================================
-# ASSET 1: EAN ENRICHMENT
-# ==============================================================================
-@dg.asset(description="Join cleaned customer orders with unique EAN product references.")
-def ws5_orders_enriched(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
-    WS5_CLEAN_DIR.mkdir(parents=True, exist_ok=True)
-
-    orders = pl.read_parquet(FILES["orders"], columns=ORDERS_COLS)
-    prod_ref = pl.read_parquet(FILES["references"], columns=REF_COLS)
+# --- Assets ------------------------------------------------------------------
+@dg.asset(group_name=GROUP)
+def ws5_orders_enriched(context: dg.AssetExecutionContext) -> pl.DataFrame:
+    """Left join customer orders with unique EAN product references."""
+    orders = pl.read_parquet(ORDERS_RAW, columns=ORDERS_COLS)
+    prod_ref = pl.read_parquet(REFS_RAW, columns=REF_COLS)
 
     ref_unique = (
         prod_ref
@@ -325,30 +331,22 @@ def ws5_orders_enriched(context: dg.AssetExecutionContext) -> dg.MaterializeResu
     nb_lines = orders_enriched.height
     nb_matched = orders_enriched.filter(pl.col("main_category") != "Unknown").height
     match_rate = (nb_matched / nb_lines * 100.0) if nb_lines > 0 else 0.0
-    context.log.info(f"Kept lines: {nb_lines:,} | EAN match rate: {match_rate:.1f}%")
 
-    return dg.MaterializeResult(
-        metadata={
-            "nb_lines": nb_lines,
-            "ean_match_rate_pct": round(match_rate, 1),
-            "path": str(ENRICHED_PATH),
-        }
-    )
+    context.add_output_metadata({
+        "rows_out": nb_lines,
+        "unique_users": orders_enriched["user_id"].n_unique(),
+        "ean_match_rate_pct": round(match_rate, 1),
+        "output_path": str(ENRICHED_PATH),
+    })
+    return orders_enriched
 
 
-# ==============================================================================
-# ASSET 2: DELIVERABLE 1 - CUSTOMER SEGMENTS (K-MEANS + PICKUP POINT SPLIT)
-# ==============================================================================
-@dg.asset(
-    deps=[ws5_orders_enriched],
-    description="Segment customers with K-Means (k=6) on log1p-transformed RFM & anti-waste features and audit pickup point split.",
-)
-def ws5_user_segments(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
-    WS5_OUT_DIR.mkdir(parents=True, exist_ok=True)
+@dg.asset(group_name=GROUP, deps=[ws5_orders_enriched])
+def ws5_user_segments(context: dg.AssetExecutionContext) -> pl.DataFrame:
+    """Segment customers with K-Means (k=6) on log1p-transformed RFM & anti-waste features."""
     orders = _load_standardized_orders(ENRICHED_PATH)
     ref_date = orders["order_datetime"].max()
 
-    # Primary pickup point per user
     user_main_pickup = (
         orders
         .with_columns(pl.col("pickup_point").fill_null("Unknown"))
@@ -395,14 +393,13 @@ def ws5_user_segments(context: dg.AssetExecutionContext) -> dg.MaterializeResult
     ])
     X_scaled = StandardScaler().fit_transform(X_df.to_numpy())
 
-    # Evaluate k = 2..7
+    k_scores = []
     for k in range(2, 8):
         km = KMeans(n_clusters=k, random_state=42, n_init=10)
         labels = km.fit_predict(X_scaled)
         sil = silhouette_score(X_scaled, labels, sample_size=min(10_000, len(X_scaled)), random_state=42)
-        context.log.info(f"k = {k} | Inertia (SSE) = {km.inertia_:,.0f} | Silhouette = {sil:.3f}")
+        k_scores.append({"k": k, "inertia_sse": round(float(km.inertia_), 0), "silhouette": round(float(sil), 3)})
 
-    K_OPTIMAL = 6
     kmeans_final = KMeans(n_clusters=K_OPTIMAL, random_state=42, n_init=20)
     cluster_labels = kmeans_final.fit_predict(X_scaled)
     final_sil = float(silhouette_score(X_scaled, cluster_labels, sample_size=min(10_000, len(X_scaled)), random_state=42))
@@ -446,31 +443,21 @@ def ws5_user_segments(context: dg.AssetExecutionContext) -> dg.MaterializeResult
         .sort("total_revenue_eur", descending=True)
     )
 
-    with pl.Config(tbl_cols=-1, tbl_width_chars=180):
-        print("\n=== 1. CUSTOMER SEGMENTS PROFILE ===")
-        print(profile)
-        print("\n=== PICKUP POINT SPLIT (Customers & Revenue) ===")
-        print(pickup_split)
-
-    return dg.MaterializeResult(
-        metadata={
-            "n_users": users_segmented.height,
-            "k_clusters": K_OPTIMAL,
-            "silhouette_score": round(final_sil, 3),
-            "path": str(SEGMENTS_PATH),
-        }
-    )
+    context.add_output_metadata({
+        "n_users": users_segmented.height,
+        "k_clusters": K_OPTIMAL,
+        "silhouette_score": round(final_sil, 3),
+        "k_selection": dg.MetadataValue.md(pl.DataFrame(k_scores).to_pandas().to_markdown(index=False)),
+        "cluster_profiles": dg.MetadataValue.md(profile.to_pandas().to_markdown(index=False)),
+        "pickup_point_split": dg.MetadataValue.md(pickup_split.to_pandas().to_markdown(index=False)),
+        "output_path": str(SEGMENTS_PATH),
+    })
+    return users_segmented
 
 
-# ==============================================================================
-# ASSET 3: DELIVERABLE 2 - CHURN INDICATORS
-# ==============================================================================
-@dg.asset(
-    deps=[ws5_orders_enriched, ws5_user_segments],
-    description="Evaluate rolling 45-day churn models, tune optimal F1 threshold, and score customer churn indicators.",
-)
-def ws5_churn_predictions(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
-    WS5_OUT_DIR.mkdir(parents=True, exist_ok=True)
+@dg.asset(group_name=GROUP, deps=[ws5_orders_enriched, ws5_user_segments])
+def ws5_churn_predictions(context: dg.AssetExecutionContext) -> pl.DataFrame:
+    """Evaluate rolling 45-day churn models, tune optimal F1 threshold, and score customer churn indicators."""
     orders = _load_standardized_orders(ENRICHED_PATH)
     max_date = orders["order_datetime"].max()
     segments = pl.read_parquet(SEGMENTS_PATH).select(["user_id", "cluster", "primary_pickup_point"])
@@ -483,19 +470,19 @@ def ws5_churn_predictions(context: dg.AssetExecutionContext) -> dg.MaterializeRe
         "relative_delay", "delay_zscore",
     ]
 
-    cutoffs = [max_date - timedelta(days=45 * i) for i in range(1, 7)]
+    cutoffs = [max_date - timedelta(days=CHURN_WINDOW_DAYS * i) for i in range(1, 7)]
     snapshots = []
     for cutoff in cutoffs:
         X_snap = _build_churn_features(orders, cutoff)
         future_window = orders.filter(
             (pl.col("order_datetime") > cutoff)
-            & (pl.col("order_datetime") <= cutoff + timedelta(days=45))
+            & (pl.col("order_datetime") <= cutoff + timedelta(days=CHURN_WINDOW_DAYS))
         )
-        active_next_45d = future_window.select("user_id").unique().with_columns(pl.lit(0).alias("target_churn"))
+        active_next = future_window.select("user_id").unique().with_columns(pl.lit(0).alias("target_churn"))
         snap_labeled = (
             X_snap
-            .filter(pl.col("recency_days") <= 90)
-            .join(active_next_45d, on="user_id", how="left")
+            .filter(pl.col("recency_days") <= ACTIVE_RECENCY_DAYS)
+            .join(active_next, on="user_id", how="left")
             .with_columns([
                 pl.col("target_churn").fill_null(1),
                 pl.lit(cutoff).alias("cutoff_date"),
@@ -528,14 +515,18 @@ def ws5_churn_predictions(context: dg.AssetExecutionContext) -> dg.MaterializeRe
 
     best_churn_name = ""
     best_churn_score = (-1.0, -1.0)
+    cv_rows = []
     for name, model in churn_models.items():
         cv = cross_validate(model, X_c, y_c, groups=groups_c, cv=sgkf, scoring=["precision", "recall", "f1", "roc_auc"])
         mean_auc = float(cv["test_roc_auc"].mean())
         mean_f1 = float(cv["test_f1"].mean())
-        context.log.info(
-            f"{name:26s} | Precision: {cv['test_precision'].mean():.3f} | "
-            f"Recall: {cv['test_recall'].mean():.3f} | F1: {mean_f1:.3f} | ROC-AUC: {mean_auc:.3f}"
-        )
+        cv_rows.append({
+            "model": name,
+            "precision": round(float(cv["test_precision"].mean()), 3),
+            "recall": round(float(cv["test_recall"].mean()), 3),
+            "f1": round(mean_f1, 3),
+            "roc_auc": round(mean_auc, 3),
+        })
         score_tuple = (round(mean_auc, 4), round(mean_f1, 4))
         if score_tuple > best_churn_score:
             best_churn_score = score_tuple
@@ -590,30 +581,30 @@ def ws5_churn_predictions(context: dg.AssetExecutionContext) -> dg.MaterializeRe
     )
     churn_df.write_parquet(CHURN_PATH)
 
-    with pl.Config(tbl_cols=-1, tbl_width_chars=180):
-        print("\n=== 2. CHURN INDICATORS (Active users <= 60d sorted by churn risk) ===")
-        print(churn_df.filter(pl.col("recency_days") <= 60).sort("churn_probability", descending=True).head(10))
-
-    return dg.MaterializeResult(
-        metadata={
-            "best_model": best_churn_name,
-            "roc_auc": round(best_churn_score[0], 3),
-            "optimal_threshold": best_threshold,
-            "best_f1": round(best_f1, 3),
-            "path": str(CHURN_PATH),
-        }
+    top_at_risk = (
+        churn_df
+        .filter(pl.col("recency_days") <= 60)
+        .sort("churn_probability", descending=True)
+        .head(15)
     )
 
+    context.add_output_metadata({
+        "best_model": best_churn_name,
+        "roc_auc": round(best_churn_score[0], 3),
+        "optimal_threshold": best_threshold,
+        "best_f1": round(best_f1, 3),
+        "n_snapshots": len(y_c),
+        "base_churn_rate_pct": round(float(y_c.mean()) * 100, 1),
+        "model_comparison": dg.MetadataValue.md(pl.DataFrame(cv_rows).to_pandas().to_markdown(index=False)),
+        "top_at_risk_active_users": dg.MetadataValue.md(top_at_risk.to_pandas().to_markdown(index=False)),
+        "output_path": str(CHURN_PATH),
+    })
+    return churn_df
 
-# ==============================================================================
-# ASSET 4: DELIVERABLE 3 - NEXT-PURCHASE MODEL
-# ==============================================================================
-@dg.asset(
-    deps=[ws5_orders_enriched, ws5_user_segments],
-    description="Run dual-engine next-purchase model: Sequential Random Forest (main_category) + Time-Decayed User-kNN (product_concept).",
-)
-def ws5_next_purchase_predictions(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
-    WS5_OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+@dg.asset(group_name=GROUP, deps=[ws5_orders_enriched, ws5_user_segments])
+def ws5_next_purchase_predictions(context: dg.AssetExecutionContext) -> pl.DataFrame:
+    """Run dual-engine next-purchase model: Sequential RF (main_category) + Time-Decayed User-kNN (product_concept)."""
     orders = _load_standardized_orders(ENRICHED_PATH)
     max_date = orders["order_datetime"].max()
     segments = pl.read_parquet(SEGMENTS_PATH).select(["user_id", "cluster", "primary_pickup_point"])
@@ -738,7 +729,7 @@ def ws5_next_purchase_predictions(context: dg.AssetExecutionContext) -> dg.Mater
         .drop("len")
     )
 
-    T0_next = max_date - timedelta(days=45)
+    T0_next = max_date - timedelta(days=CHURN_WINDOW_DAYS)
     train_next = dataset_next.filter(pl.col("order_datetime") <= T0_next)
     test_next = dataset_next.filter(pl.col("order_datetime") > T0_next)
 
@@ -759,13 +750,18 @@ def ws5_next_purchase_predictions(context: dg.AssetExecutionContext) -> dg.Mater
 
     best_cat_name = ""
     best_cat_top3 = -1.0
+    cat_eval_rows = []
     for name, model in next_cat_models.items():
         model.fit(X_tr, y_tr)
         probas_te = model.predict_proba(X_te)
         top1_acc = float(np.mean(model.classes_[np.argmax(probas_te, axis=1)] == y_te))
         top3_preds = model.classes_[np.argsort(probas_te, axis=1)[:, -3:]]
         top3_acc = float(np.mean([y_te[i] in top3_preds[i] for i in range(len(y_te))]))
-        context.log.info(f"{name:26s} | Top-1 Acc: {top1_acc*100:.1f}% | Top-3 Acc: {top3_acc*100:.1f}%")
+        cat_eval_rows.append({
+            "model": name,
+            "top1_acc_pct": round(top1_acc * 100, 1),
+            "top3_acc_pct": round(top3_acc * 100, 1),
+        })
         if top3_acc > best_cat_top3:
             best_cat_top3 = top3_acc
             best_cat_name = name
@@ -780,7 +776,7 @@ def ws5_next_purchase_predictions(context: dg.AssetExecutionContext) -> dg.Mater
     (
         R_eval_personal, R_eval_tfidf, R_eval_bin, eval_neighbor_idx,
         eval_user_to_idx, eval_concepts, eval_active_mask, eval_global_pop,
-    ) = _build_knn_interaction_index(orders, T0_next, half_life_days=30.0)
+    ) = _build_knn_interaction_index(orders, T0_next, half_life_days=HALF_LIFE_DAYS)
 
     future_orders_eval = orders.filter(pl.col("order_datetime") > T0_next)
     first_future_basket = (
@@ -811,6 +807,7 @@ def ws5_next_purchase_predictions(context: dg.AssetExecutionContext) -> dg.Mater
     best_knn_params = (30, 0.85)
     best_hr3 = -1.0
     best_prec3 = 0.0
+    knn_eval_rows = []
 
     for name, (k_val, alpha_val) in knn_configs.items():
         preds_top3, _ = _recommend_topk_knn(
@@ -822,9 +819,12 @@ def ws5_next_purchase_predictions(context: dg.AssetExecutionContext) -> dg.Mater
         n_hits = [len(set(preds_top3[i]) & actual_lists[i]) for i in range(len(eval_users))]
         hr3 = float(np.mean([h > 0 for h in n_hits]))
         prec3 = float(np.mean([h / 3.0 for h in n_hits]))
-        context.log.info(
-            f"{name:44s} | Concept HR@1: {hr1*100:5.1f}% | Concept HR@3: {hr3*100:5.1f}% | Precision@3: {prec3*100:5.1f}%"
-        )
+        knn_eval_rows.append({
+            "model": name,
+            "hr1_pct": round(hr1 * 100, 1),
+            "hr3_pct": round(hr3 * 100, 1),
+            "precision3_pct": round(prec3 * 100, 1),
+        })
         if hr3 > best_hr3 and k_val > 0:
             best_hr3 = hr3
             best_prec3 = prec3
@@ -844,7 +844,7 @@ def ws5_next_purchase_predictions(context: dg.AssetExecutionContext) -> dg.Mater
     (
         R_full_personal, R_full_tfidf, R_full_bin, full_neighbor_idx,
         full_user_to_idx, full_concepts, full_active_mask, full_global_pop,
-    ) = _build_knn_interaction_index(orders, max_date, half_life_days=30.0)
+    ) = _build_knn_interaction_index(orders, max_date, half_life_days=HALF_LIFE_DAYS)
 
     scored_users = latest_baskets["user_id"].to_list()
     best_k, best_alpha = best_knn_params
@@ -874,27 +874,17 @@ def ws5_next_purchase_predictions(context: dg.AssetExecutionContext) -> dg.Mater
     )
     next_purchase_df.write_parquet(NEXT_PURCHASE_PATH)
 
-    with pl.Config(tbl_cols=-1, tbl_width_chars=180):
-        print("\n=== 3. NEXT-PURCHASE PREDICTIONS (Dual Engine: Sequential RF Categories + User-kNN Concepts) ===")
-        print(next_purchase_df.sort(["top1_category_prob", "top1_concept_score"], descending=True).head(10))
+    preview_next = next_purchase_df.sort(["top1_category_prob", "top1_concept_score"], descending=True).head(15)
 
-    return dg.MaterializeResult(
-        metadata={
-            "category_model": best_cat_name,
-            "category_top3_acc_pct": round(best_cat_top3 * 100, 1),
-            "concept_model": best_knn_name,
-            "concept_hr3_pct": round(best_hr3 * 100, 1),
-            "concept_precision3_pct": round(best_prec3 * 100, 1),
-            "path": str(NEXT_PURCHASE_PATH),
-        }
-    )
-
-
-defs = dg.Definitions(
-    assets=[
-        ws5_orders_enriched,
-        ws5_user_segments,
-        ws5_churn_predictions,
-        ws5_next_purchase_predictions,
-    ]
-)
+    context.add_output_metadata({
+        "category_model": best_cat_name,
+        "category_top3_acc_pct": round(best_cat_top3 * 100, 1),
+        "concept_model": best_knn_name,
+        "concept_hr3_pct": round(best_hr3 * 100, 1),
+        "concept_precision3_pct": round(best_prec3 * 100, 1),
+        "category_benchmark": dg.MetadataValue.md(pl.DataFrame(cat_eval_rows).to_pandas().to_markdown(index=False)),
+        "concept_benchmark": dg.MetadataValue.md(pl.DataFrame(knn_eval_rows).to_pandas().to_markdown(index=False)),
+        "top_predictions_preview": dg.MetadataValue.md(preview_next.to_pandas().to_markdown(index=False)),
+        "output_path": str(NEXT_PURCHASE_PATH),
+    })
+    return next_purchase_df
