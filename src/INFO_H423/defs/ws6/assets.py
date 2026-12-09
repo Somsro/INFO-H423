@@ -3,6 +3,7 @@
 
 from datetime import date
 from pathlib import Path
+from src.config import FILES, OUTPUT_DIR
 
 import dagster as dg
 import pandas as pd
@@ -12,8 +13,9 @@ from mlxtend.preprocessing import TransactionEncoder
 
 # --- Paths ---------------------------------------------------------------
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
-ORDERS_CLEAN = PROJECT_ROOT / "output" / "customer_orders_final.parquet"
-OUTPUT = PROJECT_ROOT / "data" / "output"
+ORDERS_CLEAN = FILES["orders"]
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+OUTPUT = OUTPUT_DIR / "ws6"
 OUTPUT.mkdir(parents=True, exist_ok=True)
 
 # --- Settings (tuned) -------------------------------------------------

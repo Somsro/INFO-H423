@@ -12,9 +12,9 @@ CLEAN_OUTPUT = PROJECT_ROOT / "output"           # cleaning pipeline results
 
 WS5_DIR = Path("/home/disde/INFO-H423/data/output/ws5")
 FILES = {
-    "WS6 - companions": DATA_OUTPUT / "ws6_companions_tagged.parquet",
-    "WS6 - rules": DATA_OUTPUT / "ws6_rules.parquet",
-    "WS6 - rescue pairings": DATA_OUTPUT / "ws6_rescue_pairings.parquet",
+    "WS6 - companions": DATA_OUTPUT / "ws6" / "ws6_companions_tagged.parquet",
+    "WS6 - rules": DATA_OUTPUT / "ws6" / "ws6_rules.parquet",
+    "WS6 - rescue pairings": DATA_OUTPUT / "ws6" / "ws6_rescue_pairings.parquet",
     # "WS3 - forecast": DATA_OUTPUT / "ws3_forecast.parquet",
     # "WS5 - customer segments": DATA_OUTPUT / "ws5_segments.parquet",
     "WS5 - segments": WS5_DIR / "user_segments.parquet",
