@@ -488,7 +488,7 @@ Reused/PLU/ambiguous EAN           |  18.12% |     14.20% |       2.97% | MATERI
 ```
 
 
-# Workstream 5: Customer Intelligence (Segmentation, Churn & Next-Purchase)
+# Workstream 5: Customer Behaviour (Segmentation, Churn & Next-Purchase)
 
 **Pipeline Module:** `src/INFO_H423/defs/ws5/assets.py`
 
