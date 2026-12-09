@@ -1,5 +1,50 @@
-# INFO_H423
 Link to the repository: https://github.com/Somsro/INFO-H423
+
+# INFO-H423 Data Mining Project: Happy Hours Market
+
+**Client:** Happy Hours Market (HHM), a Brussels scale-up that collects products from supermarkets shortly before they expire and sells them at a discount through a mobile app with 20+ pickup points.
+**Goal:** use HHM's supply, order and product data to reduce unsold products and grow sales.
+
+## Overview
+
+The solution is one reproducible pipeline, from HHM's raw data to an interactive dashboard for the operations team. A shared **data cleaning and validation** step produces trusted tables that three workstreams build on:
+
+| Workstream | Question for HHM | Main outputs |
+|---|---|---|
+| **WS3 – Daily sales forecasting** | What will sell tomorrow, and at which level is the forecast reliable? | LightGBM forecasts at city and pickup-point level, compared with simple baselines; effect of hot deals |
+| **WS5 – Customer behaviour** | Who are our customers, who is about to leave, and what will they buy next? | 6 customer segments, churn risk per customer, next-category and next-product predictions |
+| **WS6 – Products bought together** | Which products should be shown side by side? | Validated association rules, a companions lookup, and daily "rescue pairings" for products about to expire |
+
+## How it fits together
+
+```
+data/raw/  ──►  cleaning_pipeline.py  ──►  data/processed/  ──►  Dagster (WS3, WS5, WS6)  ──►  data/output/  ──►  Streamlit dashboard
+(HHM files)     (cleaning + checks)        (clean tables)        (one asset group each)         (results)           (dashboard/)
+```
+
+**Run order:**
+
+1. Place HHM's files in `data/raw/` (not included in the repository, see *Confidentiality*).
+2. Run the cleaning: `uv run python src/cleaning_pipeline.py`.
+3. Run the pipeline: `dg dev`, then **Materialize all** at http://localhost:3000.
+4. Open the dashboard: `uv run streamlit run dashboard/Home.py`, then go to http://localhost:8501.
+
+Detailed setup instructions are in *Getting started* below.
+
+## Repository structure
+
+| Path | Content |
+|---|---|
+| `src/cleaning_pipeline.py` | Data cleaning, standardisation and quality checks |
+| `src/config.py` | Shared data paths and calendar settings |
+| `src/INFO_H423/defs/` | Dagster assets, one folder per workstream |
+| `dashboard/` | Streamlit dashboard: one page per workstream |
+| `data/` | Raw, processed and output data (git-ignored) |
+
+## Confidentiality
+
+The data is HHM's private data, provided for this project only. It is not stored in this repository (`data/` is git-ignored), must not be republished in any form, and must be deleted at the end of the project. The dashboard runs locally only.
+
 ## Getting started
 
 ### Installing dependencies
@@ -33,7 +78,7 @@ Then activate the virtual environment:
 
 | OS | Command |
 | --- | --- |
-| MacOS | ```source .venv/bin/activate``` |
+| MacOS/Linux/WSL | ```source .venv/bin/activate``` |
 | Windows | ```.venv\Scripts\activate``` |
 
 Install the required dependencies:
@@ -795,6 +840,73 @@ Here is a summary of the results:
 | City features | Whole city | 0.1159 |
 
 
+# Workstream 6: Products Bought Together (Association Rules)
+
+**Pipeline Modules:** `src/INFO_H423/defs/ws6/assets.py`, `src/INFO_H423/defs/ws6/rescue.py` (Dagster group `ws6`)
+
+## 1. Overview
+
+Workstream 6 finds which products customers buy together, so HHM can show them side by side in the app. It turns validated association rules into two operational outputs:
+
+1. **Companions lookup**: for each product type, the products most often bought with it.
+2. **Rescue pairings**: for products about to expire, an in-stock complementary product to display next to them.
+
+## 2. Pipeline & Outputs
+
+```
+customer_orders_final ─► ws6_order_lines ─► ws6_baskets ─┬─► ws6_validation (time-split check)
+                                                         └─► ws6_rules ─► ws6_companions ─► ws6_companions_tagged
+product_snapshots_final ─► ws6_daily_stock ──────────────────────────────────────────────────────┐
+                                                                     ws6_companions_tagged ─► ws6_rescue_pairings
+```
+
+| Asset | Output (`data/output/`) | Content |
+|---|---|---|
+| `ws6_validation` | `ws6_validation.parquet` | Rules mined before 2026-03-01, re-measured on later orders |
+| `ws6_rules` | `ws6_rules.parquet` | Final rules: support, confidence, lift, leverage, number of baskets |
+| `ws6_companions_tagged` | `ws6_companions_tagged.parquet` | Item → companion lookup, tagged `complement` or `variant` |
+| `ws6_rescue_pairings` | `ws6_rescue_pairings.parquet` | Per day: at-risk products with their top-3 in-stock complements |
+
+## 3. Methodology
+
+### A. Data preparation
+* Input: the cleaned orders. Baskets = `order_id`; items = `product_concept` (main level), `mining_item_id` (product level) or `main_category`.
+* Lines with bad quantities are removed. 8,181 lines (0.8%) are the same product bought from several batches in one order and are counted once per basket.
+* Checks: 3 unmatched EANs, 0 concept label variants after case/accent folding. A sensitivity run excluding ambiguous barcodes (`is_reused_code_ambiguous`, present in 50% of baskets) gave the same top rules.
+
+### B. Mining
+* **FP-Growth** (`mlxtend`) rather than Apriori: identical itemsets, but no candidate generation and only two passes over the data, which suits ~127k multi-item baskets and thousands of items.
+* Rules filtered on support, confidence, **lift** (strength beyond chance) and a minimum of 30 supporting baskets.
+
+### C. Validation and tuning
+Rules are mined on orders before 2026-03-01 and re-measured on later orders. A rule "holds" if its lift stays above 1. Thresholds were tuned on the trade-off between **coverage** (product types with at least one companion) and **reliability** (% of rules that hold):
+
+| Min support | Min lift | Rules | Product types covered | % holding on later data |
+|---|---|---|---|---|
+| 0.01 | 1.2 | 82 | 24 | 100 |
+| 0.005 | 1.2 | 481 | 64 | 100 |
+| 0.0005 | 1.2 | 8,262 | 457 | 93.9 |
+| 0.00025 | 1.2 | 13,315 | 683 | 90.8 |
+| **0.00025** | **1.5** | **8,402** | **668** | **93.1** |
+| 0.00025 | 2.0 | 3,764 | 632 | 94.8 |
+
+**Final settings:** min support 0.00025, min lift 1.5, min confidence 0.05, min 30 baskets, pairs only (triples multiplied the rules without adding much beyond the pairs they contain).
+
+### D. Findings
+* Ranking by lift surfaces niche pairs (e.g. tofu → seitan, cat food → cat treats); ranking by leverage surfaces frequent strong pairs. Both are shown in the dashboard.
+* Many top rules link **variants of the same product** (pop-corn / pop-corn sucré, vin rosé / vin blanc). These are tagged `variant` (same head word) and excluded from display suggestions. They suggest the concept level is sometimes too fine, which relates to WS8 (taxonomy).
+
+### E. Rescue pairings
+* A product is **at risk** when it is in stock with 0–1 days of sale left. DLC products can be sold until their date; DDM products until 90 days after it (per the project brief).
+* Its suggested companions are complementary product types (lift ≥ 2) of its own product type, provided at least one product of that type is in stock that same day.
+* On the last day of data: **1,001 at-risk products, 785 with a suggestion, covering 93.2% of at-risk stock.**
+
+## 4. Limitations
+* 1,000 customers and orders from December 2024 only; rules reflect these customers.
+* Stock is summed over all shop branches ("available somewhere in Brussels").
+* No brand field exists, so no brand-level rules (e.g. a specific biscuit brand → a specific candy brand).
+* Suggestions are based on past co-purchases; their real effect should be measured with an A/B test.
+
 
 # Use of AI
 - calendar.parquet
@@ -803,4 +915,5 @@ Here is a summary of the results:
 - streamlit dashboard implementations
 - ws6_rescue_pairings, ws6_daily_stock
 - several support functions
+- readme
 
