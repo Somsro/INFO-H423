@@ -286,9 +286,9 @@ if __name__ == "__main__":
 
     calendar = pl.read_parquet(FORECAST_DIR / "calendar.parquet")
 
-    #features = build_feature(con, calendar, fact_availability=fa, dim_product=prod)
+    features = build_feature(con, calendar, fact_availability=fa, dim_product=prod)
     city_features = build_city_features(city_con, calendar, fact_availability=fa, dim_product=prod)
 
     # Save features to parquet
-    #features.write_parquet(FORECAST_DIR / "PPxConcept_features.parquet")
+    features.write_parquet(FORECAST_DIR / "PPxConcept_features.parquet")
     city_features.write_parquet(FORECAST_DIR / "city_features.parquet")
