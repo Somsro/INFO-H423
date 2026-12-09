@@ -246,27 +246,30 @@ def predict_date(
 
 def compare_is_top_effect(
     model: ForecastModel,
-    feature_row: pl.DataFrame,
+    feature_rows: pl.DataFrame,
 ) -> pl.DataFrame:
-    """Compare predictions for one row with identical features except is_top."""
-    if feature_row.height != 1:
-        raise ValueError("feature_row must contain exactly one row")
+    """Compare predictions for each row with identical features except is_top."""
+    if feature_rows.is_empty():
+        raise ValueError("feature_rows must contain at least one row")
     if "is_top" not in model.feature_columns:
         raise ValueError("The trained model does not use the 'is_top' feature")
-    if "is_top" not in feature_row.columns:
-        raise ValueError("feature_row must contain an 'is_top' column")
+    if "is_top" not in feature_rows.columns:
+        raise ValueError("feature_rows must contain an 'is_top' column")
 
-    encoded = _encode_features(feature_row)
+    encoded = _encode_features(feature_rows)
     predictions = {}
     for is_top in (False, True):
         X = encoded.with_columns(pl.lit(is_top).alias("is_top"))
         X = X.select(model.feature_columns).to_pandas()
-        predictions[is_top] = float(model.estimator.predict(X)[0])
+        predictions[is_top] = model.estimator.predict(X)
 
-    return feature_row.select(*_series_cols(feature_row), "date").with_columns(
-        pl.lit(predictions[False]).alias("prediction_is_top_false"),
-        pl.lit(predictions[True]).alias("prediction_is_top_true"),
-        pl.lit(predictions[True] - predictions[False]).alias("difference_true_minus_false"),
+    return feature_rows.select(*_series_cols(feature_rows), "date").with_columns(
+        pl.Series("prediction_is_top_false", predictions[False]),
+        pl.Series("prediction_is_top_true", predictions[True]),
+        pl.Series(
+            "difference_true_minus_false",
+            predictions[True] - predictions[False],
+        ),
     )
 
 def predict_all(
@@ -407,8 +410,8 @@ if __name__ == "__main__":
     print("----------------------------------------------\n")
     print("COMPARING IS_TOP EFFECT")
     # Take a feature row from the test set and compare the prediction with or without is_top.
-    feature_row = pp_features.filter(
+    feature_rows = pp_features.filter(
         pl.col("date") >= cutoff_pp
-    ).head(1)
+    ).head(10)
 
-    print(compare_is_top_effect(model_pp, feature_row))
+    print(compare_is_top_effect(model_pp, feature_rows))

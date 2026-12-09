@@ -58,12 +58,7 @@ To learn more about this template and Dagster in general:
 
 - [Dagster Documentation](https://docs.dagster.io/)
 - [Dagster University](https://courses.dagster.io/)
-- [Dagster Slack Community](https://dagster.io/slack)
-
-
-## Cleaning
-- Only valid eans : H1556792 (bière) found with null attributes in product_reference as well as is_top in product_top.
-- For a same ean on different .parquet files, product_name could differ. Thus making it hard to validate that a same ean was always for the same product. 
+- [Dagster Slack Community](https://dagster.io/slack) 
 
 ## Note idée Robin
 ### Daily sailes forecasting :
@@ -190,3 +185,28 @@ In the examples below, aggregation happens before calculating WAPE. The grouping
 
 
 
+----------------------------------------------
+
+TRAINED ON PP FEATURES
+WAPE for pickup point x concept: 1.5093
+WAPE for pickup point: 0.3464
+WAPE for product concept: 0.7631
+WAPE for whole city: 0.1484
+----------------------------------------------
+
+TRAINED ON CITY FEATURES
+WAPE for product_concept: 0.6746
+WAPE for whole city: 0.1159
+----------------------------------------------
+
+COMPARING IS_TOP EFFECT
+shape: (1, 6)
+┌──────────────┬─────────────────┬────────────┬──────────────────────┬──────────────────────┬──────────────────────┐
+│ pickup_point ┆ product_concept ┆ date       ┆ prediction_is_top_fa ┆ prediction_is_top_tr ┆ difference_true_minu │
+│ ---          ┆ ---             ┆ ---        ┆ lse                  ┆ ue                   ┆ s_false              │
+│ i32          ┆ str             ┆ date       ┆ ---                  ┆ ---                  ┆ ---                  │
+│              ┆                 ┆            ┆ f64                  ┆ f64                  ┆ f64                  │
+╞══════════════╪═════════════════╪════════════╪══════════════════════╪══════════════════════╪══════════════════════╡
+│ 1            ┆ abats de boeuf  ┆ 2026-04-28 ┆ 0.138619             ┆ 1.104499             ┆ 0.96588              │
+│              ┆ crus            ┆            ┆                      ┆                      ┆                      │
+└──────────────┴─────────────────┴────────────┴──────────────────────┴──────────────────────┴──────────────────────┘

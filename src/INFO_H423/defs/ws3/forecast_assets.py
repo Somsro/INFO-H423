@@ -220,6 +220,39 @@ def city_concept_features(
     )
     return _write_feature_output(context, features, "city_features.parquet")
 
+# Save the feature impoortances
+@dg.asset(group_name="ws3_forecasting")
+def pp_feature_importance(
+    context: dg.AssetExecutionContext,
+    pp_forecast_model: forecasting.ForecastModel,
+) -> pl.DataFrame:
+    output_path = OUTPUT_DIR / "ws3" / "PPxConcept_feature_importance.png"
+    importance = forecasting.save_feature_importance(
+        pp_forecast_model,
+        output_path,
+    )
+    context.add_output_metadata(
+        {"chart_path": str(output_path), "features": importance.height}
+    )
+    return importance
+
+
+@dg.asset(group_name="ws3_forecasting")
+def city_feature_importance(
+    context: dg.AssetExecutionContext,
+    city_forecast_model: forecasting.ForecastModel,
+) -> pl.DataFrame:
+    output_path = OUTPUT_DIR / "ws3" / "city_feature_importance.png"
+    importance = forecasting.save_feature_importance(
+        city_forecast_model,
+        output_path,
+    )
+    context.add_output_metadata(
+        {"chart_path": str(output_path), "features": importance.height}
+    )
+    return importance
+
+
 """
 Prediction of the test set using the two models (PP and city scale)
 """
@@ -328,3 +361,31 @@ def city_test_results(
 =======
     return results
 >>>>>>> ac6086b2691612811088f176fa31198de4e3d587
+
+
+@dg.asset(group_name="ws3_forecasting")
+def pp_is_top_effect(
+    context: dg.AssetExecutionContext,
+    pp_forecast_model: forecasting.ForecastModel,
+    pp_concept_features: pl.DataFrame,
+    forecast_cutoff: date,
+) -> pl.DataFrame:
+    test_rows = (
+        pp_concept_features
+        .filter(
+            (pl.col("date") >= forecast_cutoff)
+            & pl.col("units").is_not_null()
+        )
+        .head(10)
+    )
+    effect = forecasting.compare_is_top_effect(
+        pp_forecast_model,
+        test_rows,
+    )
+    output_path = OUTPUT_DIR / "ws3" / "is_top_effect.parquet"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    effect.write_parquet(output_path)
+    context.add_output_metadata(
+        {"path": str(output_path), "rows": effect.height}
+    )
+    return effect
