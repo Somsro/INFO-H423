@@ -1,11 +1,10 @@
 """
 Backtest.py will be used to evaluate the performance of a model.
-It will contain also baselines : the naives approach (yesterday, last week and mobile average)
+It will contain also baselines : the naives approach (yesterday, last week and moving average)
 """
 
-from pprint import pp
-
 import polars as pl
+import numpy as np
 from INFO_H423.src.ws3.panel import build_pp_day_panel, build_pp_concept_panel, build_city_level_panel
 
 
@@ -95,7 +94,7 @@ def backtest_panel(panel: pl.DataFrame, id_cols, value_col="units", date_col="da
     season : seasonal period (by default 6 because 6 business days, sunday is often closed)
     min_history : minimum history to consider (by default 28 day so we have at least 4 weeks of data)
     (opt) first_eval_date : minimum date to evaluate (if None, use min_history)
-    exclude_dates : jours fermés à ne pas scorer (ex. dimanches 2024), car ce ne sont pas de vrais zéros."""
+    """
     out = [] # Result of each series
     for key, g in panel.sort(date_col).group_by(id_cols, maintain_order=True): # For each series
         y = g[value_col].to_numpy().astype(float) # Not integer in case it's not units
@@ -110,16 +109,7 @@ def backtest_panel(panel: pl.DataFrame, id_cols, value_col="units", date_col="da
             df = df.with_columns(pl.lit(v).alias(c)) # Add the column c with value v to the df (for all the lines of this series)
         out.append(df)
     df = pl.concat(out) # Make a single dataframe with all the series results
-    if exclude_dates:
-        df = df.filter(~pl.col("date").is_in(list(exclude_dates)))
     return df
-
-
-def AI_vs_baselines(model_wape: float, baselines: pl.DataFrame) -> dict:
-    """How much better is the AI model compared to the best baseline (if return > 0, AI model is better)."""
-    best = baselines.sort("wape").row(0, named=True)
-    return {"meilleure_baseline": best["model"], "wape_baseline": best["wape"],
-            "gain_relatif": 1 - model_wape / best["wape"]}
 
 
 
@@ -155,3 +145,4 @@ if __name__ == "__main__":
     print("Backtest results for city x product concept")
     table_modeles = summarize(results_city_concept, by=("model",))
     print(table_modeles)
+

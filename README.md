@@ -535,6 +535,201 @@ Reused/PLU/ambiguous EAN           |  18.12% |     14.20% |       2.97% | MATERI
 ```
 
 
+
+
+
+# Workstream 3, forecasting daily sales
+## Code structure
+1) `ws3_prelim_explore.py` : Explore the data. It allows us to understand reccurent paterns in the data in order to design the features. For example, there is always a drop in sales around july so month could be interesting to use as feature.
+The mapping of pickup_point has to int is the following :
+
+| pickup_point | pickup_point_hash |
+|---:|---|
+| 1 | `142edab1280b2246` |
+| 2 | `88a117b70eadde69` |
+| 3 | `092a6887b4c84db6` |
+| 4 | `0e7ecfc90eb1dd42` |
+| 5 | `18a21561ec87a9b3` |
+| 6 | `1a1c842a643d33ce` |
+| 7 | `2542941672fd21b8` |
+| 8 | `2e815a32c23cc1e2` |
+| 9 | `48db013424cf43ec` |
+| 10 | `545ae77e2a832964` |
+| 11 | `78a2806cc9346b6e` |
+| 12 | `b3233bd3323f1aee` |
+| 13 | `c725efe5d28aff6d` |
+| 14 | `cbcb62162e461101` |
+| 15 | `f8aa98ac894848ac` |
+| 16 | `588107787914e4be` |
+| 17 | `f4be5324d14ecdea` |
+| 18 | `921c577da2e00dc7` |
+| 19 | `b230cb3e84c725e3` |
+| 20 | `213485bdd1fef517` |
+
+2) `prepare.py` : Creates table fact_sales, fact_availability, dim_product, dim_pickup_point.
+
+Here is a summary of the tables created in `prepare.py`:
+
+| File (table) | Source | Attributes |
+|---|---|---|
+| `dim_pickup_point` | `pickup_point_daily_final` (`pickup_point`, `pick_up_date`) | `pickup_point`: integer ID assigned by first sale date, then pickup-point hash.<br>`pickup_point_hash`: original pickup-point hash. Permanently closed pickup points are excluded. |
+| `dim_product` | `product_references_final` (`ean_code_clean`, `product_concept`, `main_category`, `bio`) | `ean_code`: EAN code stored as a string.<br>`product_concept`: product concept.<br>`main_category`: product's main category.<br>`bio`: whether the product is organic; missing values are treated as `False`. |
+| `fact_availability` | `product_snapshots_final` (`snapshot_date`, `ean_code_clean`, `quantity_put_on_sale_start_of_day`, `quantity_end_sales`, `is_top`) | `date`: snapshot date.<br>`ean_code`: product EAN code.<br>`on_sale`: `True` when the aggregated start-of-day stock is greater than zero. Stock is treated as shared across pickup points.<br>`stock_start`: total quantity put on sale at the start of the day, aggregated across snapshots.<br>`stock_end`: total quantity remaining at the end of sales, aggregated across snapshots.<br>`is_top`: whether the product is marked as a top product in the snapshots. |
+| `fact_sales` | `customer_orders_final` (`pick_up_date`, `pickup_point`, `ean_code_clean`, `quantity`, data-quality flags) and `dim_pickup_point` | `date`: pickup date.<br>`pickup_point`: integer pickup-point ID from `dim_pickup_point`.<br>`ean_code`: product EAN code.<br>`units`: total quantity sold for this date, pickup point, and EAN code. Rows flagged with data-quality issues and sales from excluded pickup points are omitted. |
+
+
+
+
+3) `panel.py` : Create panels with the form (pickup_point, date, level, units_sold). It used the tables `fact_sales`, `fact_availability`, `dim_product` and `dim_pickup_point` created earlier. When `units` = 0, it always means that the `product_concept` was available but did not sell. This is due to the fact that in case a product_concept was not on sale (or the pickup points are closed), the line was not added. on_sale is not a sufficient condition to know if a product_concept was available because some products had start_stock = 0 but were still found in fact_sales. In the case were a product was not on sale nor sold in a pickup point, the line was not added to the panel. Similarly, if a pickup point was closed, the line was not added either. The panels are created for two different levels : pickup point x product concept and city x product concept. The city level is the aggregation of all pickup points. The panels are saved in parquet format.
+
+
+4) `ws3_baseline.py` : Compute the baselines.
+ - `naive`: the series’ most recent value.
+ - `snaive`: the value 6 observations earlier.
+ - `k_average`: the mean of the last 7 observations.
+ - `ma4`: the mean of values 6, 12, 18, and 24 observations earlier—the last four cycles with season=6.   
+
+---------------
+Backtest results for pickup point x product concept :
+
+| Model | WAPE | Bias (%) | MASE | Origins |
+|---|---:|---:|---:|---:|
+| `k_average` | 1.383005 | 0.000227 | NaN | 515 |
+| `ma4` | 1.450494 | 0.003853 | NaN | 515 |
+| `naive` | 1.488698 | -0.000172 | NaN | 515 |
+| `snaive` | 1.55204 | 0.001238 | NaN | 515 |
+
+1.38 is the score to beat.  
+
+--------
+Backtest results for city x product concept
+
+| Model | WAPE | Bias (%) | MASE | Origins |
+|---|---:|---:|---:|---:|
+| `k_average` | 0.709783 | -0.000473 | NaN | 515 |
+| `ma4` | 0.807051 | -0.000672 | NaN | 515 |
+| `naive` | 0.763267 | -0.000397 | NaN | 515 |
+| `snaive` | 0.935558 | -0.000209 | NaN | 515 |
+
+0.709 is the score to beat
+
+
+5) `feature.py` : Create features for two different models, one designed for pickup point level and the other for city scale.
+- Pickup point level: Lags use previous rows of each pickup-point/concept series, and rolling means use calendar-day windows. Calendar features and `is_top` are also added.
+- City level: `units_lag_1` uses the previous open city day, while `units_lag_7`, `units_lag_14`, and `units_lag_28` use calendar-day offsets. The model also gets city-wide context and the number of concept observations in the last 28 days, along with calendar features and `is_top`.  
+
+The `is_public_holidays` feature is taken from the package `holidays` in belgium and the `is_school_holidays` feature from official belgium school holidays in Bruxelles.
+
+The generated Parquet files contain the following columns.  
+`pickup_point`, `product_concept`, and `date` identify a row, and `units` is the target; these are not input features. A "**---**" means it is not in it.
+
+| Column | PP x concept model | City x concept model | Description |
+|---|---|---|---|
+| `pickup_point` | Identifier | — | Pickup-point ID. |
+| `product_concept` | Identifier | Identifier | Product concept being forecast. |
+| `date` | Identifier | Identifier | Date of the target observation. |
+| `units` | Target | Target | Units sold for the pickup point and concept, or for the whole city and concept. |
+| `units_lag_1` | Feature | Feature | Previous panel observation for the pickup point and concept; previous open city day for the city model. |
+| `units_lag_7` | Feature | Feature | PP model: value 7 panel observations earlier. City model: value 7 calendar days earlier. |
+| `units_lag_14` | Feature | Feature | PP model: value 14 panel observations earlier. City model: value 14 calendar days earlier. |
+| `units_lag_28` | Feature | Feature | PP model: value 28 panel observations earlier. City model: value 28 calendar days earlier. |
+| `units_mean_7d` | Feature | Feature | Mean units over the preceding 7 calendar days, excluding the current date. |
+| `units_mean_28d` | Feature | Feature | Mean units over the preceding 28 calendar days, excluding the current date. |
+| `n_days_on_sale_28d` | — | Feature | Number of days with an observation for the concept in the preceding 28 calendar days. |
+| `city_total_lag_1` | — | Feature | Total city units on the previous open city day. |
+| `city_total_mean_7d` | — | Feature | Mean total city units over the preceding 7 calendar days, excluding the current date. |
+| `weekday` | Feature | Feature | Day of the week. |
+| `month` | Feature | Feature | Month of the year. |
+| `is_public_holiday` | Feature | Feature | Whether the date is a public holiday. |
+| `is_school_holiday` | Feature | Feature | Whether the date falls during a school holiday. |
+| `is_top` | Feature | Feature | `True` if at least one EAN belonging to the concept is marked as top on that date. |
+
+
+
+6) `forecasting.py` : It first split the data such that 80% is used for training and the rest 20% is used for testing. It is a chonolical split, so the test set is the most recent 20% of the data. Then it trains a LightGBM model and makes predictions on the test set using a horizon of 1. The reason of horizon = 1 is due to the fact that knowing the previous day greatly helped the model to predict. That measure couldn't be known for horizon > 1.  
+
+A global model rather than a local model for forecasting was chosen. 
+The local model is one model per product. This can be a problem for new products since it requires lot of data of that specific product. To solve this problem, a lower granularity could be used such as product category. However, it would bring a heavy assumption that clients strictly buy off product_category rather than the brand.  
+On the other hand, a global model is one model for all products. It allows us to look at global patterns such as the means rather than training for one products. That allows to not make the assumption that clients will buy anything as long as it is in a product category (for example a client does not care if it's knorr, as long as it is in the same category he would buy it. That brings with another question : why would he choose knorr over another brand ? how to predict his choice ?).  
+
+
+The feature importance (defined by the gain) is plotted and saved in the output folder. It shows that the means as well as is_top are the most important feature. To measure more accurately the effect of is_top, comparaison is made between two predictions with the same features except for is_top. It shows that is_top increase the prediction of units by about 1 unit. The biggest effect is for product_concept that are predicted to sell 0 units, it increase the prediction to 1 units for almost all of them.
+Finally, it evaluates the WAPE for different granularities explained with a following example.  
+
+For the same day:
+| Pickup point | Concept | Actual | Predicted |
+|---|---|---:|---:|
+| A | Bread | 100 | 90 |
+| A | Milk | 0 | 10 |
+| B | Bread | 50 | 55 |
+| B | Milk | 0 | 0 |
+
+WAPE is calculated as:
+
+$$
+\operatorname{WAPE}
+=
+\frac{\sum_i |\text{actual}_i - \text{predicted}_i|}
+     {\sum_i |\text{actual}_i|}
+$$
+
+In the examples below, aggregation happens before calculating WAPE. The grouping also includes the date.
+
+- **PP x concept x date**: No aggregation.  
+  Total absolute error: $10 + 10 + 5 + 0 = 25$.  
+  WAPE: $25 / 150 \approx 16.7\%$.
+
+- **PP x date**: Sum concepts for each pickup point and date. A has actual `100` and predicted `100`; B has actual `50` and predicted `55`.  
+  WAPE: $5 / 150 \approx 3.3\%$.
+
+- **Concept x date**: Sum pickup points for each concept and date. Bread has actual `150` and predicted `145`; milk has actual `0` and predicted `10`.  
+  WAPE: $(5 + 10) / 150 = 10\%$.
+
+- **City x date**: Sum all pickup points and concepts for each date. The city total is actual `150` and predicted `155`.  
+  WAPE: $5 / 150 \approx 3.3\%$.
+
+
+Here is a summary of the results:
+
+| Features used to train | Evaluation level | WAPE |
+|---|---|---:|
+| PP features | Pickup point x concept | 1.5093 |
+| PP features | Pickup point | 0.3464 |
+| PP features | Product concept | 0.7631 |
+| PP features | Whole city | 0.1484 |
+| City features | Product concept | 0.6746 |
+| City features | Whole city | 0.1159 |
+
+We can see that the model does not outperform the 7-day average baseline for the pickup point x concept level. This can be explained by the fact that the model tries to replicate the mean but due to tree structure, it looses accuracy.  
+However, it does outperform the baseline for the city scale. 
+
+
+#### Assumptions
+- If a product_concept is not sold in any pickup point, we assume that the city was closed. So we don't make the model beleive the demand is 0 when in fact the pickup points were closed.
+- The stock is considered shared among all the pickup points. The consequences of this is that when at least 1 pickup point sold a product_concept, we assume that all pickup points could have sold it. This makes 0 sales for pickup points that did not sell this product_concept despite not being able to sell it in reality. However, not making this assumption would lead to the model not seeing any 0 sales for a product_concept and thus not learning that no one wants to buy it.
+- If at least 1 product of a product_concept is "on top", then we consider the whole product_concept as "on top".
+- We consider that it is known if a product is on_top for tomorrow.
+- 4 pickup points have been removed (cf9122e336ffe78c, be903990255560d6, f46feb23542f588a and b73fc63876e68b0b). They either closed definitively (did not sell anything for more than 20 month), either they do not sell much (150 lines in 6 months). The 20 pickup points left are enough.
+- We assume the product_concept on sale for tomorrow are known.
+- If a bio label for a product is missing, we consider it as not bio (about 7% of the products have a missing bio label).
+
+
+#### Possible improvements & Limitations
+- Cons of LightGBM : struggle with trends extrapolation. For next project, we could use a hybrid model with LightGBM and Prophet to capture trends. prophet predicts trend and seasonality, give the prediction to LightGBM as a feature.
+- If at least 1 unit was on_sale at the start of the day, we assume that the product can be sold indefinitely for that day. So that if it sold only 1 unit because of a lack of stock, the model will interpret it as a demand of 1. An improvement would be to take into consideration the remaining stock value. IF the remaining stock == 0 and start_stock != 0, we could flag this as a stockout and not consider it as a net stop demand.
+- Granularity of city x product_concept x date has far better results than pickup point x product_concept x date. So instead we could train a model on the 2nd granularity and then we calculate the share of each pickup point.
+- The test set is the newest of the data. So if there is a product_concept that was never sold before, the model will struggle to predict it.
+- Some features are impossible to calculate with this dataset, if it is displayed by price order or alphabetically, compare the price of a product with the price of similar products, etc... 
+
+## Use of AI
+- calendar.parquet
+- baselines
+- plots
+
+
+
+
+
 # Workstream 5: Customer Behaviour (Segmentation, Churn & Next-Purchase)
 
 **Pipeline Module:** `src/INFO_H423/defs/ws5/assets.py`
@@ -664,181 +859,10 @@ Evaluated on a strict temporal holdout split ($T_0 = \text{max\_date} - 45\text{
    * Achieves **\~64.2% Concept Hit Rate @3**.
 
 
-# Note idée Robin
-### Daily sailes forecasting :
-- utiliser le fait de rajouter is_top parameter dans les features pour voir si ca améliore les résultats. (jointure (EAN, date) entre product_top et pickup_point_order).
-- Ne pas interpeter 0 ventes = 0 demande à cause d'un manque de stock -> parametre is_out_of_stock dans les features ?
-- Y a des features qui sont impossible pour nous d'analyser (genre si le produit est en promo (enft peut etre que si pour ça), si le produit est en haut de la liste, comparer le prix actuel avec le prix moyen des produits similaire, etc...). 
-- Does HHM knows if product are in hot deal for tmrw or the actual day ? L'assumption va faire si hot deal est un feature pour le jour actuel ou bien si ça peut aider pour le lendemain.   
-- Choice of model : local or global.  
-Local model : one model per product -> can be a problem for new products since it requires lot of data of that specific product. Solution : could go to lower granularity such as product category. but it would bring a heavy assumption that clients strictly buy off product_category rather than the brand.  
-Global model : one model for all products with LightGBM so we could work with products individually. For ex if there is a new product at a pickup point, we could use the info's of how this product sold in the past in other pickup points.That allows to not make the assumption that clients will buy anything as long as it's in a product category (for ex a client does not care if it's knorr, as long as it's in the same category he would buy it. + other problem : why would he choose knorr over another brand ? how to predict his choice ?).  
-Cons of LightGBM : struggle with trends extrapolation. But we could use a hybrid model with LightGBM and Prophet to capture trends. prophet predicts trend and seasonality, give the prediction to LightGBM as a feature.
-- Faire une comparaison entre lightGBM et juste moyenne des 4 derniers jours ou moyenne mobile sur 7 jours (prendre la moyenne des 4 derniers mercredi pour predict le mercredi prochain par exemple). Comme ça on sait si le modele est vrm utile ou pas.
-- Assumption : Si il n'y a eu aucune vente d'un produit dans aucun pickup point, c'est que la ville était fermée. (donc on ne dit pas qu'on a vendu 0 produit alors que en fait c'était fermé, comme ça le model ne va pas apprendre que 0 vente = 0 demande). Par contre, si y a eu au moins 1 vente dans un pick up, on les suppose tous ouverts. (c'est qd mm une heavy assumption mais on est obligé de faire ça vu qu'on a pas d'info sur les jours de fermeture).
-- Assumption : on suppose que le stock est commun entre les pickup points. Donc si il y a eu une vente de ce produit dans un pickup point, c'est que le stock était != 0. (fact_availability met on_sale = True si le start_stock > 0, or c'est pas une condition suffisante car certains produits ont été vendu dans fact_sales alors que le start_stock = 0). Donc j'ai fait en sorte de garder les lignes dans fact_sales même si le start_stock = 0.
-- Faut faire gaffe que si le remaining stock == 0 alors qu'au début on avait du stock, ça limite nos vente qu'on peut interpreter comme une demande nulle. Or si on avait + de stock peut etre on aurait vendu plus.
-- Granularité city x product_concept far better than pickup point x product_concept. So instead we train a model on the 1st granularity and then we calculate the share of each pickup point.
-- If at least of product of a product_concept is "on top", then we consider the whole product_concept as "on top". (it is too big of an assumption to have the same logic for main_category because it is too broad).
-- A product_concept is considered "is_top" True if at least 1 product of this product_concept has is_top True.
-- The test set is the newest of the data. So if there is a product_concept that was never sold before, the model will struggle to predict it.
-- On supprime 4 pickup points (cf9122e336ffe78c, be903990255560d6, f46feb23542f588a et b73fc63876e68b0b), soit fermé définitivement (> 20mois n'ont plus rien vendu), soit ils ne vendent pas bcp (150 lignes en 6mois), sur 24 pickup points c'est ok. (handmade checking)
-- Mapping pickup_point_hash -> int :
-pickup_point	pickup_point_hash
-1	142edab1280b2246
-2	88a117b70eadde69
-3	092a6887b4c84db6
-4	0e7ecfc90eb1dd42
-5	18a21561ec87a9b3
-6	1a1c842a643d33ce
-7	2542941672fd21b8
-8	2e815a32c23cc1e2
-9	48db013424cf43ec
-10	545ae77e2a832964
-11	78a2806cc9346b6e
-12	b3233bd3323f1aee
-13	c725efe5d28aff6d
-14	cbcb62162e461101
-15	f8aa98ac894848ac
-16	588107787914e4be
-17	f4be5324d14ecdea
-18	921c577da2e00dc7
-19	b230cb3e84c725e3
-20	213485bdd1fef517
-- Holidays : taken from the package holidays in belgium.
-- School_holidays : taken from official belgium school holidays in Bruxelles.
-- If a bio label for a product is missing, we consider it as not bio (about 7% of the products have a missing bio label).
-- Peut etre ne pas compter comme une erreur le fait d'avoir forecast x unité de tel produit alors que le produit n'est pas en vente le lendemain. On suppose donc qu'on a acces a l'info de si le produit sera en vente le lendemain ou pas.
-- lags dans feature.py : build_feature (granularité PP x concept) ça prend les lags en lignes alors que build_city_feature (city x concept) ça prend les lags en jour fixes.
-- if at least 1 ean of a product_concept is on_top, all of the product_concepts will be.
-
-### Workstream 3, forecasting daily sales
-
-- `ws3_prelim_explore.py` : Explore the data. It allows us to understand reccurent paterns in the data in order to design the features. For example, there is always a drop in sales around july so month could be interesting to use as feature.
-
-- `prepare.py` : Creates table fact_sales, fact_availability, dim_product, dim_pickup_point.
-
-Here is a summary of the tables created in `prepare.py`:
-
-| File (table) | Source | Attributes |
-|---|---|---|
-| `dim_pickup_point` | `pickup_point_daily_final` (`pickup_point`, `pick_up_date`) | `pickup_point`: integer ID assigned by first sale date, then pickup-point hash.<br>`pickup_point_hash`: original pickup-point hash. Permanently closed pickup points are excluded. |
-| `dim_product` | `product_references_final` (`ean_code_clean`, `product_concept`, `main_category`, `bio`) | `ean_code`: EAN code stored as a string.<br>`product_concept`: product concept.<br>`main_category`: product's main category.<br>`bio`: whether the product is organic; missing values are treated as `False`. |
-| `fact_availability` | `product_snapshots_final` (`snapshot_date`, `ean_code_clean`, `quantity_put_on_sale_start_of_day`, `quantity_end_sales`, `is_top`) | `date`: snapshot date.<br>`ean_code`: product EAN code.<br>`on_sale`: `True` when the aggregated start-of-day stock is greater than zero. Stock is treated as shared across pickup points.<br>`stock_start`: total quantity put on sale at the start of the day, aggregated across snapshots.<br>`stock_end`: total quantity remaining at the end of sales, aggregated across snapshots.<br>`is_top`: whether the product is marked as a top product in the snapshots. |
-| `fact_sales` | `customer_orders_final` (`pick_up_date`, `pickup_point`, `ean_code_clean`, `quantity`, data-quality flags) and `dim_pickup_point` | `date`: pickup date.<br>`pickup_point`: integer pickup-point ID from `dim_pickup_point`.<br>`ean_code`: product EAN code.<br>`units`: total quantity sold for this date, pickup point, and EAN code. Rows flagged with data-quality issues and sales from excluded pickup points are omitted. |
 
 
 
-- `panel.py` : Create panels with the form (pickup_point, date, level, units_sold). It used the tables `fact_sales`, `fact_availability`, `dim_product` et `dim_pickup_point` created earlier. When `units` = 0, it always means that the `product_concept` was available but did not sell. This is due to the fact that in case a product_concept was not on sale (or the pickup points are closed), the line was not added. `is_open` = False quand aucun des pickup points n'ont fait de vente. (Implication : si tout les pickup points sont fermés sauf 1, on considère quand même que tout les pickup points sont ouverts. C'est un heavy assumption mais on est obligé pour pas que le modele voit units_sold = 0 --> demande = 0).  
-
-
-- Compute the baselines.
-1. `naive`: the series’ most recent value.
-2. `snaive`: the value 6 observations earlier.
-3. `k_average`: the mean of the last 7 observations.
-4. `ma4`: the mean of values 6, 12, 18, and 24 observations earlier—the last four cycles with season=6.   
-
----------------
-Backtest results for pickup point x product concept :
-
-| Model | WAPE | Bias (%) | MASE | Origins |
-|---|---:|---:|---:|---:|
-| `k_average` | 1.383005 | 0.000227 | NaN | 515 |
-| `ma4` | 1.450494 | 0.003853 | NaN | 515 |
-| `naive` | 1.488698 | -0.000172 | NaN | 515 |
-| `snaive` | 1.55204 | 0.001238 | NaN | 515 |
-
-1.38 is the score to beat.  
-
---------
-Backtest results for city x product concept
-
-| Model | WAPE | Bias (%) | MASE | Origins |
-|---|---:|---:|---:|---:|
-| `k_average` | 0.709783 | -0.000473 | NaN | 515 |
-| `ma4` | 0.807051 | -0.000672 | NaN | 515 |
-| `naive` | 0.763267 | -0.000397 | NaN | 515 |
-| `snaive` | 0.935558 | -0.000209 | NaN | 515 |
-
-0.709 is the score to beat
-
-- `feature.py` : Create features for two different models, one designed for pickup point level and the other for city scale.
-1. Pickup point level: Lags use previous rows of each pickup-point/concept series, and rolling means use calendar-day windows. Calendar features and `is_top` are also added.
-2. City level: `units_lag_1` uses the previous open city day, while `units_lag_7`, `units_lag_14`, and `units_lag_28` use calendar-day offsets. The model also gets city-wide context and the number of concept observations in the last 28 days, along with calendar features and `is_top`.
-
-The generated Parquet files contain the following columns.  
-`pickup_point`, `product_concept`, and `date` identify a row, and `units` is the target; these are not input features. A "**---**" means it is not in it.
-
-| Column | PP x concept model | City x concept model | Description |
-|---|---|---|---|
-| `pickup_point` | Identifier | — | Pickup-point ID. |
-| `product_concept` | Identifier | Identifier | Product concept being forecast. |
-| `date` | Identifier | Identifier | Date of the target observation. |
-| `units` | Target | Target | Units sold for the pickup point and concept, or for the whole city and concept. |
-| `units_lag_1` | Feature | Feature | Previous panel observation for the pickup point and concept; previous open city day for the city model. |
-| `units_lag_7` | Feature | Feature | PP model: value 7 panel observations earlier. City model: value 7 calendar days earlier. |
-| `units_lag_14` | Feature | Feature | PP model: value 14 panel observations earlier. City model: value 14 calendar days earlier. |
-| `units_lag_28` | Feature | Feature | PP model: value 28 panel observations earlier. City model: value 28 calendar days earlier. |
-| `units_mean_7d` | Feature | Feature | Mean units over the preceding 7 calendar days, excluding the current date. |
-| `units_mean_28d` | Feature | Feature | Mean units over the preceding 28 calendar days, excluding the current date. |
-| `n_days_on_sale_28d` | — | Feature | Number of days with an observation for the concept in the preceding 28 calendar days. |
-| `city_total_lag_1` | — | Feature | Total city units on the previous open city day. |
-| `city_total_mean_7d` | — | Feature | Mean total city units over the preceding 7 calendar days, excluding the current date. |
-| `weekday` | Feature | Feature | Day of the week. |
-| `month` | Feature | Feature | Month of the year. |
-| `is_public_holiday` | Feature | Feature | Whether the date is a public holiday. |
-| `is_school_holiday` | Feature | Feature | Whether the date falls during a school holiday. |
-| `is_top` | Feature | Feature | `True` if at least one EAN belonging to the concept is marked as top on that date. |
-
-
-
-- `forecasting.py` : It first split the data such that 80% is used for training and the rest 20% is used for testing. It is a chonolical split, so the test set is the most recent 20% of the data. Then it trains a LightGBM model and makes predictions on the test set using a horizon of 1. The reason of horizon = 1 is due to the fact that knowing the previous day greatly helped the model to predict. That measure couldn't be known for horizon > 1. The feature importance (defined by the gain) is plotted and saved in the output folder. It shows that the means as well as is_top are the most important feature. To measure more accurately the effect of is_top, comparaison is made between two predictions with the same features except for is_top. It shows that is_top increase the prediction of units by about 1 unit. The biggest effect is for product_concept that are predicted to sell 0 units, it increase the prediction to 1 units for almost all of them.
-Finally, it evaluates the WAPE for different granularities explained with a following example.  
-
-For the same day:
-| Pickup point | Concept | Actual | Predicted |
-|---|---|---:|---:|
-| A | Bread | 100 | 90 |
-| A | Milk | 0 | 10 |
-| B | Bread | 50 | 55 |
-| B | Milk | 0 | 0 |
-
-WAPE is calculated as:
-
-$$
-\operatorname{WAPE}
-=
-\frac{\sum_i |\text{actual}_i - \text{predicted}_i|}
-     {\sum_i |\text{actual}_i|}
-$$
-
-In the examples below, aggregation happens before calculating WAPE. The grouping also includes the date.
-
-- **PP x concept x date**: No aggregation.  
-  Total absolute error: $10 + 10 + 5 + 0 = 25$.  
-  WAPE: $25 / 150 \approx 16.7\%$.
-
-- **PP x date**: Sum concepts for each pickup point and date. A has actual `100` and predicted `100`; B has actual `50` and predicted `55`.  
-  WAPE: $5 / 150 \approx 3.3\%$.
-
-- **Concept x date**: Sum pickup points for each concept and date. Bread has actual `150` and predicted `145`; milk has actual `0` and predicted `10`.  
-  WAPE: $(5 + 10) / 150 = 10\%$.
-
-- **City x date**: Sum all pickup points and concepts for each date. The city total is actual `150` and predicted `155`.  
-  WAPE: $5 / 150 \approx 3.3\%$.
-
-
-Here is a summary of the results:
-
-| Features used to train | Evaluation level | WAPE |
-|---|---|---:|
-| PP features | Pickup point x concept | 1.5093 |
-| PP features | Pickup point | 0.3464 |
-| PP features | Product concept | 0.7631 |
-| PP features | Whole city | 0.1484 |
-| City features | Product concept | 0.6746 |
-| City features | Whole city | 0.1159 |
-
+ 
 
 # Workstream 6: Products Bought Together (Association Rules)
 
@@ -906,14 +930,3 @@ Rules are mined on orders before 2026-03-01 and re-measured on later orders. A r
 * Stock is summed over all shop branches ("available somewhere in Brussels").
 * No brand field exists, so no brand-level rules (e.g. a specific biscuit brand → a specific candy brand).
 * Suggestions are based on past co-purchases; their real effect should be measured with an A/B test.
-
-
-# Use of AI
-- calendar.parquet
-- baselines
-- plots
-- streamlit dashboard implementations
-- ws6_rescue_pairings, ws6_daily_stock
-- several support functions
-- various sections of the readme
-

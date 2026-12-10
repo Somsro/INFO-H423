@@ -38,7 +38,7 @@ def panel_features(
             .alias(f"{target_col}_lag_{lag}")
         )
 
-    # Add a column for mobile average over the last 7 days as well as 28 days.
+    # Add a column for moving average over the last 7 days as well as 28 days.
     features = features.sort([*entity_cols, date_col]).with_columns(
     pl.col(target_col)
     .rolling_mean_by(date_col, window_size="7d", closed="left") # Closed left means that the current day is not included in the average, so we get the average of the last 7 days before the current day.
@@ -52,59 +52,6 @@ def panel_features(
     )
 
     return features
-
-
-
-# This version makes the lags based on calendar - lag instead of opened days - lag. (So lag_1 is not a sunday where we did not sell anything)
-# def panel_features(
-#     panel: pl.DataFrame,
-#     entity_cols: tuple[str, ...] = ("pickup_point", "product_concept"),
-#     date_col: str = "date",
-#     target_col: str = "units",
-#     lags: tuple[int, ...] = (1, 7, 14, 28),
-# ) -> pl.DataFrame:
-#     """
-#     Returns a feature table made from a panel (calendar features still need to be added).
-
-#     panel : a polars DataFrame with columns for the entity (pickup_point, product_concept), the date and the target variable (units)
-#     entity_cols : tuple of strings, the columns that define a series (pickup_point, product_concept)
-#     date_col : string, the column that contains the date
-#     target_col : string, the column that contains the target variable (units)
-#     lags : tuple of integers, the lags to create (in days)
-
-#     returns : a polars DataFrame with (entity_cols, target_col, units_lag_1, units_lag_7, units_lag_14, units_lag_28)
-#     """
-
-#     assert panel.group_by([*entity_cols, date_col]).len()["len"].max() == 1 # Make sure there is no duplicate entries per entity and date.
-
-#     keys = [*entity_cols, date_col] # * means unpacking the tuple into a list, so we get ["pickup_point", "product_concept", "date"] for example
-
-#     # Keep only the columns that match the series we want to create features for.
-#     features = panel.select(*keys, target_col)
-
-#     for lag in lags: # Do a left join to add columns for 1, 7, 14 and 28 days lagged units sold
-#         # Add a column 'units_lag_{lag}'. so for ex on 8th january, we will find a column 'units_lag_7' with the value of units on 1st january (7 days before)
-#         history = panel.select(
-#             *entity_cols,
-#             (pl.col(date_col) + pl.duration(days=lag)).alias(date_col),
-#             pl.col(target_col).alias(f"{target_col}_lag_{lag}"),
-#         )
-#         features = features.join(history, on=keys, how="left")
-
-#     # Add a column for mobile average over the last 7 days as well as 28 days.
-#     features = features.sort([*entity_cols, date_col]).with_columns(
-#     pl.col(target_col)
-#     .rolling_mean_by(date_col, window_size="7d", closed="left") # Closed left means that the current day is not included in the average, so we get the average of the last 7 days before the current day.
-#     .over(list(entity_cols))
-#     .alias(f"{target_col}_mean_7d"),
-
-#     pl.col(target_col)
-#     .rolling_mean_by(date_col, window_size="28d", closed="left") # Closed left also make sure there is no leakage. (futur values are not used to compute the mean)
-#     .over(list(entity_cols))
-#     .alias(f"{target_col}_mean_28d"),
-#     )
-
-#     return features
 
 
 def add_calendar_features(
@@ -262,7 +209,7 @@ def build_city_features(
     f = f.join(calendar.select("date", "weekday", "month", "is_public_holiday", "is_school_holiday"),
                on="date", how="left")
 
-    # --- is_top (optional) : at least one EAN of the level is a 'top' that day
+    # --- is_top if at any EAN of the level is a 'top' that day
     if fact_availability is not None and dim_product is not None:
         top = (fact_availability.select("date", "ean_code", "is_top")
                .join(dim_product.select("ean_code", level_col), on="ean_code")
@@ -275,7 +222,7 @@ if __name__ == "__main__":
     # Save city x product_concept and PP x product_concept features to parquet to use it in the forcasting pipeline
 
     from .panel import build_forecast_panels
-    from ...config import CLEAN_DATA
+    from src.config import CLEAN_DATA
 
     FORECAST_DIR = CLEAN_DATA / "forecast"
 

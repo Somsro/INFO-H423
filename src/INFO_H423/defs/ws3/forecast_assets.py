@@ -166,7 +166,7 @@ def pp_concept_units_conserved(
 
 """
 Build the feature tables used by the two models (PP and city scale)
-(The features tables are also saved as .parquet-
+(The features tables are also saved as .parquet)
 """
 def _write_feature_output(
     context: dg.AssetExecutionContext,
@@ -213,7 +213,7 @@ def city_concept_features(
     )
     return _write_feature_output(context, features, "city_features.parquet")
 
-# Save the feature impoortances
+# Save the feature importances
 @dg.asset(group_name="ws3_forecasting")
 def pp_feature_importance(
     context: dg.AssetExecutionContext,

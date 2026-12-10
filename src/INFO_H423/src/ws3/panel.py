@@ -158,22 +158,22 @@ if __name__ == "__main__":
     fa, prod = pl.read_parquet(FORECAST_DIR / "fact_availability.parquet"), pl.read_parquet(FORECAST_DIR / "dim_product.parquet")
 
     panel, cat, con, city_con, shares, fs, prod = build_forecast_panels(fs, pp, fa, prod)
-    print("PP x jour:", panel.shape, "| PP x catégorie:", cat.shape, "| PP x concept:", con.shape, "| ville x concept:", city_con.shape)
-    print("\nPP x concept (extrait) :"); print(con.filter(pl.col("product_concept") == "mozzarella").head(5))
-    print("\nParts PP pour 'mozzarella' :"); print(shares.filter(pl.col("product_concept") == "mozzarella"))
+    print("Pickup point x date:", panel.shape, "| pickup point x category:", cat.shape, "| pickup point x concept:", con.shape, "| city x concept:", city_con.shape)
+    print("\nPickup point x concept (sample):"); print(con.filter(pl.col("product_concept") == "mozzarella").head(5))
+    print("\nPickup-point shares for 'mozzarella':"); print(shares.filter(pl.col("product_concept") == "mozzarella"))
 
-    # Controls (useful in dagster or not ?)
+    # Make sure there are no duplicates or removed units.
     for p in (panel, cat, con):
         assert p.drop("units", strict=False).is_duplicated().sum() == 0
     assert panel["units"].sum() == fs["units"].sum()
 
 
-    print("fs:", fs["units"].sum())
-    print("con:", con["units"].sum())
-    print("cat:", cat["units"].sum())
+    print("fact_sales units:", fs["units"].sum())
+    print("concept panel units:", con["units"].sum())
+    print("category panel units:", cat["units"].sum())
 
 
-    assert con["units"].sum() == fs["units"].sum() == cat["units"].sum(), "unités perdues (EAN vendu un jour où il est hors vente ?)"
+    assert con["units"].sum() == fs["units"].sum() == cat["units"].sum(), "Units were lost (did an EAN sell on a day when it was not on sale?)"
     assert city_con["units"].sum() == fs["units"].sum()
     assert abs(shares.group_by("product_concept").agg(pl.col("pp_share").sum())["pp_share"] - 1).max() < 1e-9
-    print("\nOK : pas de doublons, unités conservées, parts de PP = 100 % par concept")
+    print("\nOK: no duplicates, all units preserved, and pickup-point shares sum to 100% per concept")
