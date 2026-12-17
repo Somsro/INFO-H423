@@ -26,3 +26,7 @@ __pycache__/
 requirements.txt
 
 .ruff_cache
+
+# Ignore everything except the .py
+/explorations/*
+!/explorations/ws3_prelim_explore.py
